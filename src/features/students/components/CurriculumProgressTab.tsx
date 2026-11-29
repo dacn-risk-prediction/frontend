@@ -146,6 +146,7 @@ export const CurriculumProgressTab = ({
       {
         blockId: string;
         blockName: string;
+        blockCode: string | null;
         category: string | null;
         requiredCredits: number | null;
         earnedCredits: number;
@@ -197,6 +198,7 @@ export const CurriculumProgressTab = ({
         blockMap.set(blockId, {
           blockId,
           blockName: st.knowledge_block?.block_name_vi || blockId,
+          blockCode: st.knowledge_block?.block_code || null,
           category: st.knowledge_block?.category || null,
           requiredCredits: st.knowledge_block?.required_credits ?? null,
           earnedCredits: status === "passed" ? credits : 0,
@@ -489,8 +491,17 @@ export const CurriculumProgressTab = ({
             </div>
           ) : (
             filteredBlocks.map((block) => {
-              const blockPercent =
-                block.requiredCredits && block.requiredCredits > 0
+              const isPeBlock = /thể chất|gdtc|physical/i.test(
+                `${block.blockName} ${block.blockCode ?? ""} ${block.category ?? ""}`,
+              );
+              const peRequiredCourses = 2;
+
+              const blockPercent = isPeBlock
+                ? Math.min(
+                    100,
+                    Math.round((block.passedCourses / peRequiredCourses) * 100),
+                  )
+                : block.requiredCredits && block.requiredCredits > 0
                   ? Math.min(
                       100,
                       Math.round(
@@ -517,8 +528,9 @@ export const CurriculumProgressTab = ({
                         )}
                       </div>
                       <p className="mt-0.5 text-xs text-slate-500 tabular-nums">
-                        Hoàn thành {block.passedCourses}/{block.totalCourses} môn
-                        trong khối kiến thức
+                        {isPeBlock
+                          ? `Hoàn thành ${block.passedCourses}/${peRequiredCourses} môn điều kiện (chọn trong ${block.totalCourses} môn)`
+                          : `Hoàn thành ${block.passedCourses}/${block.totalCourses} môn trong khối kiến thức`}
                       </p>
                     </div>
 

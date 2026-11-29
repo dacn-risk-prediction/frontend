@@ -62,7 +62,7 @@ const NAV_ITEMS: NavItem[] = [
     icon: Sparkles,
   },
   {
-    name: "Giả lập What-If",
+    name: "Lộ trình Tốt nghiệp",
     href: "/student/what-if",
     icon: SlidersHorizontal,
   },

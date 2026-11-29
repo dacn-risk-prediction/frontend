@@ -555,7 +555,7 @@ export const PedagogicalAdviceCard = ({
             onClick={onNavigateWhatIf}
             className="h-9 cursor-pointer gap-1.5 bg-primary px-4 text-xs font-semibold text-primary-foreground hover:bg-brand-blue-hover"
           >
-            <span>Mở giả lập What-If</span>
+            <span>Xem tác động tới lộ trình tốt nghiệp</span>
             <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
           </Button>
         </div>

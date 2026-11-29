@@ -12,7 +12,6 @@ import {
   ArrowRight,
   Award,
   CheckCircle2,
-  SlidersHorizontal,
   Sparkles,
   Target,
   TrendingDown,
@@ -446,11 +445,11 @@ export const CounterfactualRecourseCard = ({
                               }
                               className="h-8 w-fit shrink-0 cursor-pointer gap-1.5 border-slate-200 bg-white text-xs font-semibold text-sidebar-accent-foreground hover:bg-sidebar-accent"
                             >
-                              <SlidersHorizontal
+                              <span>Xem tác động tới lộ trình tốt nghiệp</span>
+                              <ArrowRight
                                 className="h-3.5 w-3.5"
                                 aria-hidden="true"
                               />
-                              <span>Thử trong What-If</span>
                             </Button>
                           </div>
                         </div>

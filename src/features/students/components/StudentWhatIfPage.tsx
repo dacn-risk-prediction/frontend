@@ -1,1701 +1,2319 @@
-import { useEffect, useMemo, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
-import {
-  AlertTriangle,
-  ArrowRight,
-  BookOpen,
-  GraduationCap,
-  RefreshCw,
-  RotateCcw,
-  ShieldCheck,
-  SlidersHorizontal,
-  Sparkles,
-  TrendingDown,
-  TrendingUp,
-  Zap,
-  Target,
-  Award,
-  CheckCircle2,
-} from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
+import { Input } from "@/components/ui/input";
+import { Progress } from "@/components/ui/progress";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Slider } from "@/components/ui/slider";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { useAuthUser } from "@/features/auth";
-import { useActiveSemester, formatSemesterLabel } from "@/hooks/use-active-semester";
-import { score10ToGpa4, score10ToLetter } from "@/lib/grade-scale";
-import { formatFeatureName } from "@/lib/shap-features";
 import { cn } from "@/lib/utils";
 import type {
-  CourseAssessment,
-  CoursePredictionResponse,
-  TargetGoal,
+  StudentWhatIfRecommend,
+  StudentWhatIfSimulation,
+  WhatIfCompletedCourseItem,
+  WhatIfFeasibilityStatus,
 } from "@/types";
+import { isAxiosError } from "axios";
 import {
-  useCourseCounterfactual,
-  useStudentCourseAssessments,
-  useStudentCurrentCourses,
-  useStudentEnrollments,
-  useStudentPredictions,
-  useStudentSummary,
+  AlertCircle,
+  AlertTriangle,
+  ArrowRight,
+  BookmarkCheck,
+  ChevronDown,
+  ChevronUp,
+  Info,
+  Loader2,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  SlidersHorizontal,
+  Sparkles,
+  X,
+} from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import {
+  recommendStudentWhatIf,
+  simulateStudentWhatIf,
+  useStudentWhatIfContext,
 } from "../api/student-api";
 
-type ProcessComponentKey = "quiz" | "lab" | "btl" | "giua_ky";
+type WhatIfTabMode = "recommend" | "sandbox";
+type EffortPreset = "ai" | "boost" | "custom";
 
-interface ResolvedWeights {
-  finalWeight: number;
-  processWeight: number;
-  componentWeights: Record<ProcessComponentKey, number>;
-  hasRealWeights: boolean;
+const DEGREE_TARGETS = [
+  { value: 2.0, shortLabel: "TB", fullLabel: "Trung bình", threshold: "≥ 2.0" },
+  { value: 2.5, shortLabel: "Khá", fullLabel: "Khá", threshold: "≥ 2.5" },
+  { value: 3.2, shortLabel: "Giỏi", fullLabel: "Giỏi", threshold: "≥ 3.2" },
+  { value: 3.6, shortLabel: "Xuất sắc", fullLabel: "Xuất sắc", threshold: "≥ 3.6" },
+] as const;
+
+const SEMESTER_OPTIONS = [1, 2, 3, 4, 5, 6, 7, 8] as const;
+const GPA_MILESTONES = [1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0] as const;
+
+function pickSmartDefaultTargetGpa(currentCpa: number): number {
+  for (const t of DEGREE_TARGETS) {
+    if (t.value > currentCpa) return t.value;
+  }
+  return 3.6;
 }
 
-function resolveCourseWeights(assessment?: CourseAssessment | null): ResolvedWeights {
-  if (!assessment) {
-    return {
-      finalWeight: 0.5,
-      processWeight: 0.5,
-      componentWeights: { quiz: 0, lab: 0, btl: 0, giua_ky: 0 },
-      hasRealWeights: false,
-    };
-  }
-
-  const normalize = (v: number | null | undefined): number => {
-    if (v === null || v === undefined || Number.isNaN(v) || v <= 0) return 0;
-    return v > 1 ? v / 100 : v;
-  };
-
-  const quiz = normalize(assessment.quiz);
-  const lab = normalize(assessment.lab);
-  const btl = normalize(assessment.btl);
-  const giua_ky = normalize(assessment.giua_ky);
-  const cuoi_ky = normalize(assessment.cuoi_ky);
-  const total = quiz + lab + btl + giua_ky + cuoi_ky;
-
-  if (total <= 0 || cuoi_ky <= 0) {
-    return {
-      finalWeight: 0.5,
-      processWeight: 0.5,
-      componentWeights: { quiz: 0, lab: 0, btl: 0, giua_ky: 0 },
-      hasRealWeights: false,
-    };
-  }
-
-  const finalWeight = cuoi_ky / total;
-  const processWeight = 1 - finalWeight;
-
-  return {
-    finalWeight,
-    processWeight,
-    componentWeights: {
-      quiz: quiz / total,
-      lab: lab / total,
-      btl: btl / total,
-      giua_ky: giua_ky / total,
-    },
-    hasRealWeights: true,
-  };
+function gpaToLetterLabel(gpa4: number): string {
+  if (gpa4 >= 4.0) return "A";
+  if (gpa4 >= 3.5) return "B+";
+  if (gpa4 >= 3.0) return "B";
+  if (gpa4 >= 2.5) return "C+";
+  if (gpa4 >= 2.0) return "C";
+  if (gpa4 >= 1.5) return "D+";
+  if (gpa4 >= 1.0) return "D";
+  return "F";
 }
 
-/**
- * Extract in-term process score from LMS current_marks, simulated overrides, or model baseline
- */
-function getProcessScore(
-  pred?: CoursePredictionResponse,
-  overrideMarks?: Partial<Record<ProcessComponentKey, number>>,
-  resolvedWeights?: ResolvedWeights
-): {
-  score: number;
-  isRecorded: boolean;
-  marksSummary: string;
-} {
-  const baseMarks = pred?.current_marks ?? {};
-  const gk = overrideMarks?.giua_ky ?? baseMarks.giua_ky ?? null;
-  const btl = overrideMarks?.btl ?? baseMarks.btl ?? null;
-  const lab = overrideMarks?.lab ?? baseMarks.lab ?? null;
-  const quiz = overrideMarks?.quiz ?? baseMarks.quiz ?? null;
-
-  const hasAnyMark = [gk, btl, lab, quiz].some(
-    (v) => v !== null && v !== undefined
-  );
-
-  if (hasAnyMark) {
-    let score: number | null = null;
-
-    if (resolvedWeights?.hasRealWeights && resolvedWeights.processWeight > 0) {
-      const pairs: Array<[number | null, number]> = [
-        [quiz, resolvedWeights.componentWeights.quiz],
-        [lab, resolvedWeights.componentWeights.lab],
-        [btl, resolvedWeights.componentWeights.btl],
-        [gk, resolvedWeights.componentWeights.giua_ky],
-      ];
-      let weightedSum = 0;
-      let availableWeight = 0;
-      for (const [mark, weight] of pairs) {
-        if (mark !== null && mark !== undefined && weight > 0) {
-          weightedSum += Number(mark) * weight;
-          availableWeight += weight;
-        }
-      }
-      if (availableWeight > 0) {
-        score = weightedSum / availableWeight;
-      }
-    }
-
-    if (score === null) {
-      const others = [btl, lab, quiz].filter(
-        (v): v is number => v !== null && v !== undefined
-      );
-      const otherAvg =
-        others.length > 0
-          ? others.reduce((a, b) => a + b, 0) / others.length
-          : null;
-
-      if (gk !== null && otherAvg !== null) {
-        score = gk * 0.6 + otherAvg * 0.4;
-      } else if (gk !== null) {
-        score = gk;
-      } else if (otherAvg !== null) {
-        score = otherAvg;
-      } else {
-        score = pred?.predicted_score10 ?? 6.5;
-      }
-    }
-
-    const parts: string[] = [];
-    if (gk !== null) parts.push(`GK: ${Number(gk).toFixed(1)}`);
-    if (btl !== null) parts.push(`BTL: ${Number(btl).toFixed(1)}`);
-    if (lab !== null) parts.push(`Lab: ${Number(lab).toFixed(1)}`);
-    if (quiz !== null) parts.push(`Quiz: ${Number(quiz).toFixed(1)}`);
-
-    return {
-      score: Number(score.toFixed(1)),
-      isRecorded: true,
-      marksSummary: parts.join(" • "),
-    };
-  }
-
-  const fallback = pred?.predicted_score10
-    ? Math.min(10, Math.max(0, pred.predicted_score10))
-    : 6.5;
-  return {
-    score: Number(fallback.toFixed(1)),
-    isRecorded: false,
-    marksSummary: "Ước lượng theo mô hình AI",
-  };
-}
-
-/**
- * Feasibility gauge assessment based on final exam score and AI baseline
- */
-function getFeasibilityInfo(
-  finalExamScore: number,
-  baselinePredScore?: number,
-  riskLevel?: string,
-): {
+function getDegreeClassification(cpa: number): {
   label: string;
   badgeClass: string;
-  message: string;
-  level: "safe" | "challenging" | "danger" | "disqualified";
 } {
-  if (finalExamScore < 3.0) {
+  if (cpa >= 3.6) {
     return {
-      label: "Điểm liệt (< 3.0)",
-      badgeClass: "border-rose-300 bg-rose-100 text-rose-800",
-      message:
-        "Theo quy chế đào tạo, điểm thi kết thúc học phần dưới 3.0 bị tính điểm liệt và rớt môn (F) bất kể điểm quá trình.",
-      level: "disqualified",
+      label: "Bằng Xuất sắc",
+      badgeClass: "border-emerald-200 bg-emerald-50 text-emerald-700",
     };
   }
-
-  const baseline = baselinePredScore ?? 6.5;
-  const diff = Number((finalExamScore - baseline).toFixed(1));
-
-  if (diff <= 0.5) {
+  if (cpa >= 3.2) {
     return {
-      label: "Rất khả thi",
-      badgeClass: "border-emerald-300 bg-emerald-50 text-emerald-700",
-      message:
-        "Mục tiêu điểm số nằm trong tầm tay, phù hợp với phong độ và năng lực học tập hiện tại.",
-      level: "safe",
+      label: "Bằng Giỏi",
+      badgeClass: "border-blue-200 bg-blue-50 text-blue-700",
     };
   }
-
-  if (diff <= 1.8) {
+  if (cpa >= 2.5) {
     return {
-      label: "Cần nỗ lực cao",
-      badgeClass: "border-amber-300 bg-amber-50 text-amber-800",
-      message:
-        "Mục tiêu này đòi hỏi tăng thời gian tự học, giải thêm bài tập và ôn kỹ các chuyên đề trọng tâm.",
-      level: "challenging",
+      label: "Bằng Khá",
+      badgeClass: "border-sky-200 bg-sky-50 text-sky-700",
     };
   }
-
+  if (cpa >= 2.0) {
+    return {
+      label: "Bằng Trung bình",
+      badgeClass: "border-slate-200 bg-slate-100 text-slate-700",
+    };
+  }
   return {
-    label: "Thử thách lớn",
-    badgeClass: "border-rose-300 bg-rose-50 text-rose-700",
-    message:
-      riskLevel === "HIGH"
-        ? "Mục tiêu đòi hỏi nỗ lực vượt bậc do môn học có rủi ro rớt cao và điểm quá trình chưa tốt. Hãy lập kế hoạch ôn thi sớm."
-        : "Mục tiêu cao hơn đáng kể so với dự báo của mô hình. Cần chuẩn bị kỹ lưỡng cho kỳ thi cuối kỳ.",
-    level: "danger",
+    label: "Chưa đạt chuẩn tốt nghiệp",
+    badgeClass: "border-rose-200 bg-rose-50 text-rose-700",
   };
+}
+
+function getFeasibilityMeta(status: WhatIfFeasibilityStatus): {
+  label: string;
+  badgeClass: string;
+} {
+  switch (status) {
+    case "HIGHLY_FEASIBLE":
+      return {
+        label: "Khả thi cao",
+        badgeClass: "border-emerald-200 bg-emerald-50 text-emerald-700",
+      };
+    case "EFFORT_REQUIRED":
+      return {
+        label: "Cần nỗ lực",
+        badgeClass: "border-blue-200 bg-blue-50 text-blue-700",
+      };
+    case "HIGH_RISK":
+      return {
+        label: "Rủi ro cao",
+        badgeClass: "border-amber-200 bg-amber-50 text-amber-800",
+      };
+    case "MATHEMATICALLY_IMPOSSIBLE":
+      return {
+        label: "Chưa khả thi",
+        badgeClass: "border-rose-200 bg-rose-50 text-rose-700",
+      };
+    default:
+      return {
+        label: "Đang đánh giá",
+        badgeClass: "border-slate-200 bg-slate-100 text-slate-700",
+      };
+  }
+}
+
+function getDefaultTargetGpaForCourse(oldGpa4: number): number | null {
+  const valid = GPA_MILESTONES.filter((m) => m > oldGpa4);
+  if (valid.length === 0) return null;
+  if (oldGpa4 < 3.5 && valid.includes(3.5)) return 3.5;
+  return valid[valid.length - 1];
+}
+
+function getOneTapTargetOptions(oldGpa4: number): number[] {
+  const valid = GPA_MILESTONES.filter((m) => m > oldGpa4);
+  if (valid.length <= 4) return valid;
+  // Keep top 4 common higher milestones (e.g. C+, B, B+, A)
+  return valid.slice(-4);
+}
+
+function estimateCourseDirectGain(
+  course: WhatIfCompletedCourseItem,
+  newGpa4: number,
+): number {
+  const maxGap = 4.0 - course.old_gpa4;
+  if (maxGap <= 0 || course.max_direct_cpa_gain <= 0) return 0;
+  const chosenGap = Math.max(0, newGpa4 - course.old_gpa4);
+  return (course.max_direct_cpa_gain * chosenGap) / maxGap;
+}
+
+function extractCapacityBand(simulation: StudentWhatIfSimulation | null): {
+  low: number;
+  mid: number;
+  high: number;
+} | null {
+  const band = simulation?.ml_assessment?.predicted_term_gpa_4;
+  if (!band) return null;
+  const values = [band.q10, band.q50, band.q90];
+  if (values.some((v) => typeof v !== "number" || !Number.isFinite(v))) {
+    return null;
+  }
+  const low = Math.max(0, Math.min(4, Number(band.q10)));
+  const mid = Math.max(0, Math.min(4, Number(band.q50)));
+  const high = Math.max(low, Math.min(4, Number(band.q90)));
+  return { low, mid, high };
+}
+
+interface SavedScenarioSnapshot {
+  targetDegreeGpa: number;
+  remainingSemesters: number;
+  selectedImprovements: Record<string, number>;
+  expectedRemainingGpa: number | null;
+  effortPreset: EffortPreset;
+  simulation: StudentWhatIfSimulation;
 }
 
 export const StudentWhatIfPage = () => {
-  const [searchParams, setSearchParams] = useSearchParams();
-  const preselectedCourse = searchParams.get("course");
   const navigate = useNavigate();
-
   const { data: user } = useAuthUser();
   const studentId = user?.user_code || user?.id;
-  const { data: activeSemester } = useActiveSemester();
-  const activeSemesterCode = activeSemester?.semester_code || "HK261";
-  const activeSemesterLabel = formatSemesterLabel(activeSemesterCode);
 
-  const targetFinalParam = useMemo(() => {
-    const raw = searchParams.get("targetFinal");
-    if (!raw) return null;
-    const parsed = Number(raw);
-    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 10) return null;
-    return Number(parsed.toFixed(1));
-  }, [searchParams]);
-
-  const targetGoalParam = useMemo<TargetGoal>(() => {
-    const raw = searchParams.get("targetGoal");
-    if (
-      raw === "PASS" ||
-      raw === "GRADE_C" ||
-      raw === "GRADE_B" ||
-      raw === "GRADE_A"
-    ) {
-      return raw;
-    }
-    return "PASS";
-  }, [searchParams]);
-
-  const preselectedProcessOverrides = useMemo<
-    Partial<Record<ProcessComponentKey, number>>
-  >(() => {
-    const result: Partial<Record<ProcessComponentKey, number>> = {};
-    for (const key of ["quiz", "lab", "btl", "giua_ky"] as const) {
-      const raw = searchParams.get(key);
-      if (raw !== null) {
-        const parsed = Number(raw);
-        if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 10) {
-          result[key] = Number(parsed.toFixed(1));
-        }
-      }
-    }
-    return result;
-  }, [searchParams]);
-
-  // Real academic data queries
   const {
-    data: summary,
-    isLoading: isLoadingSummary,
-    isError: isSummaryError,
-    refetch: refetchSummary,
-  } = useStudentSummary(studentId);
-  const {
-    data: rawCurrentCourses,
-    isLoading: isLoadingCourses,
-    isError: isCoursesError,
-    refetch: refetchCourses,
-  } = useStudentCurrentCourses(studentId);
-  const { data: enrollments } = useStudentEnrollments(studentId);
-  const { data: predictions, isLoading: isLoadingPredictions } =
-    useStudentPredictions(studentId, activeSemesterCode);
+    data: context,
+    isLoading: isLoadingContext,
+    isError: isContextError,
+    error: contextError,
+    refetch: refetchContext,
+  } = useStudentWhatIfContext(studentId);
 
-  // Exclude exempted courses (final_score === 12) so only active studied courses are simulated
-  const currentCourses = useMemo(() => {
-    if (!rawCurrentCourses) return undefined;
-    const exemptedCodes = new Set<string>();
-    const exemptedClassIds = new Set<string>();
-    if (enrollments) {
-      for (const e of enrollments) {
-        if (
-          e.final_score !== null &&
-          e.final_score !== undefined &&
-          Number(e.final_score) === 12
-        ) {
-          exemptedCodes.add(e.course_code);
-          if (e.class_id) exemptedClassIds.add(e.class_id);
-        }
-      }
-    }
-    return rawCurrentCourses.filter(
-      (c) =>
-        !(c.class_id && exemptedClassIds.has(c.class_id)) &&
-        !exemptedCodes.has(c.course_code),
-    );
-  }, [rawCurrentCourses, enrollments]);
+  // Shared 2-tab mode & goal state
+  const [activeTab, setActiveTab] = useState<WhatIfTabMode>("recommend");
+  const [customTargetGpa, setCustomTargetGpa] = useState<number | null>(null);
+  const [customSemesters, setCustomSemesters] = useState<number | null>(null);
 
-  // Fetch real course assessment weights for all active courses
-  const courseCodes = useMemo(
-    () => (currentCourses ?? []).map((c) => c.course_code),
-    [currentCourses],
-  );
-  const assessmentQueries = useStudentCourseAssessments(courseCodes);
-  const courseWeightsMap = useMemo(() => {
-    const map = new Map<string, ResolvedWeights>();
-    courseCodes.forEach((code, idx) => {
-      map.set(code, resolveCourseWeights(assessmentQueries[idx]?.data));
-    });
-    return map;
-  }, [courseCodes, assessmentQueries]);
+  // Tab 1: "Gợi ý cho tôi" state
+  const [recommendData, setRecommendData] =
+    useState<StudentWhatIfRecommend | null>(null);
+  const [isRecommending, setIsRecommending] = useState(false);
+  const [recommendError, setRecommendError] = useState<string | null>(null);
+  const [showRecommendSpillover, setShowRecommendSpillover] = useState(false);
+  const [showRecommendDetails, setShowRecommendDetails] = useState(false);
 
-  // Map AI predictions by course_code
-  const predictionMap = useMemo(() => {
-    const map = new Map<string, CoursePredictionResponse>();
-    if (predictions?.courses) {
-      for (const item of predictions.courses) {
-        map.set(item.course_code, item);
-      }
-    }
-    return map;
-  }, [predictions]);
-
-  // Selected course for XAI SHAP factor explanations (derived)
-  const [selectedCourseCode, setSelectedCourseCode] = useState<string | null>(
-    null,
-  );
-
-  const activeCourseCode = useMemo(() => {
-    if (selectedCourseCode) return selectedCourseCode;
-    if (preselectedCourse) return preselectedCourse;
-    if (currentCourses && currentCourses.length > 0) {
-      const highestRisk =
-        currentCourses.find(
-          (c) => predictionMap.get(c.course_code)?.risk_level === "HIGH",
-        ) ||
-        currentCourses.find(
-          (c) => predictionMap.get(c.course_code)?.risk_level === "MEDIUM",
-        ) ||
-        currentCourses[0];
-      return highestRisk?.course_code ?? "";
-    }
-    return "";
-  }, [selectedCourseCode, preselectedCourse, currentCourses, predictionMap]);
-
-  // Interactive simulated overrides for FINAL EXAM SCORES & PROCESS MARKS (0 - 10)
-  const [userFinalExamScores, setUserFinalExamScores] = useState<Record<string, number>>({});
-  const [userProcessMarks, setUserProcessMarks] = useState<
-    Record<string, Partial<Record<ProcessComponentKey, number>>>
+  // Tab 2: "Tự thử nghiệm" state
+  const [selectedImprovements, setSelectedImprovements] = useState<
+    Record<string, number>
   >({});
-  const [manualAiCheckCourse, setManualAiCheckCourse] = useState<string | null>(
-    null,
+  const [effortPreset, setEffortPreset] = useState<EffortPreset>("ai");
+  const [customEffortGpa, setCustomEffortGpa] = useState<number | null>(null);
+  const [courseSearch, setCourseSearch] = useState("");
+  const [showMoreCourses, setShowMoreCourses] = useState(false);
+  const [showSandboxDetails, setShowSandboxDetails] = useState(false);
+
+  const [sandboxSimulation, setSandboxSimulation] =
+    useState<StudentWhatIfSimulation | null>(null);
+  const [isSimulating, setIsSimulating] = useState(false);
+  const [simulationError, setSimulationError] = useState<string | null>(null);
+  const [savedScenarioA, setSavedScenarioA] =
+    useState<SavedScenarioSnapshot | null>(null);
+
+  const recommendAbortRef = useRef<AbortController | null>(null);
+  const simulateAbortRef = useRef<AbortController | null>(null);
+  const skipNextSandboxSimulateRef = useRef(false);
+  // Signature of last sandbox params simulated so switching tabs re-syncs cleanly when needed
+  const lastSimulatedKeyRef = useRef<string>("");
+
+  const smartDefaultGpa = useMemo(
+    () => pickSmartDefaultTargetGpa(context?.current_cpa ?? 0),
+    [context?.current_cpa],
   );
 
-  const handleFinalExamChange = (courseCode: string, newScore: number) => {
-    setUserFinalExamScores((prev) => ({
-      ...prev,
-      [courseCode]: newScore,
-    }));
-  };
+  const defaultSemesters = useMemo(() => {
+    const raw = context?.estimated_remaining_semesters ?? 4;
+    return Math.min(8, Math.max(1, raw));
+  }, [context?.estimated_remaining_semesters]);
 
-  const handleProcessMarkChange = (
-    courseCode: string,
-    component: ProcessComponentKey,
-    newScore: number
-  ) => {
-    setUserProcessMarks((prev) => ({
-      ...prev,
-      [courseCode]: {
-        ...(prev[courseCode] ?? {}),
-        [component]: newScore,
-      },
-    }));
-  };
+  const targetDegreeGpa = customTargetGpa ?? smartDefaultGpa;
+  const remainingSemesters = customSemesters ?? defaultSemesters;
 
-  const getEffectiveProcessOverrides = (
-    courseCode: string
-  ): Partial<Record<ProcessComponentKey, number>> => {
-    const fromUrl =
-      courseCode === preselectedCourse ? preselectedProcessOverrides : {};
-    const fromState = userProcessMarks[courseCode] ?? {};
-    return { ...fromUrl, ...fromState };
-  };
+  const targetMeta = useMemo(
+    () =>
+      DEGREE_TARGETS.find((t) => t.value === targetDegreeGpa) ??
+      DEGREE_TARGETS[1],
+    [targetDegreeGpa],
+  );
 
-  // ⭐ Smart Presets using real assessment weights when available
-  // 1. 🛡️ Kịch bản "Cứu nguy học vụ" (Pass All)
-  const handlePresetPassAll = () => {
-    if (!currentCourses) return;
-    const updated: Record<string, number> = {};
-    for (const course of currentCourses) {
-      const pred = predictionMap.get(course.course_code);
-      const weights = courseWeightsMap.get(course.course_code);
-      const finalW = weights?.finalWeight ?? 0.5;
-      const procW = weights?.processWeight ?? 0.5;
-      const proc = getProcessScore(
-        pred,
-        getEffectiveProcessOverrides(course.course_code),
-        weights,
-      ).score;
-      const isAtRisk =
-        pred?.risk_level === "HIGH" ||
-        pred?.risk_level === "MEDIUM" ||
-        pred?.is_at_risk ||
-        (pred?.predicted_score10 ?? 7.0) < 4.0;
+  const baselineBand = useMemo(
+    () => extractCapacityBand(context?.baseline_simulation ?? null),
+    [context?.baseline_simulation],
+  );
 
-      if (isAtRisk) {
-        const req = Math.max(
-          3.0,
-          Math.min(10.0, Number(((4.0 - proc * procW) / finalW).toFixed(1))),
-        );
-        updated[course.course_code] = req;
-      } else {
-        const safeScore = pred?.predicted_score10
-          ? Math.max(5.5, pred.predicted_score10)
-          : 6.5;
-        updated[course.course_code] = Number(safeScore.toFixed(1));
-      }
+  const boostGpaValue = useMemo(() => {
+    const baseMid = baselineBand?.mid ?? 2.8;
+    const bumped = Math.min(4.0, Math.max(1.5, baseMid + 0.3));
+    return Number((Math.round(bumped * 20) / 20).toFixed(2));
+  }, [baselineBand?.mid]);
+
+  const expectedRemainingGpa = useMemo(() => {
+    if (effortPreset === "ai") return null;
+    if (effortPreset === "boost") return boostGpaValue;
+    return customEffortGpa ?? baselineBand?.mid ?? 2.8;
+  }, [effortPreset, boostGpaValue, customEffortGpa, baselineBand?.mid]);
+
+  const completedCoursesByCode = useMemo(() => {
+    const map = new Map<string, WhatIfCompletedCourseItem>();
+    for (const c of context?.completed_courses ?? []) {
+      map.set(c.course_code, c);
     }
-    setUserFinalExamScores(updated);
-  };
+    return map;
+  }, [context?.completed_courses]);
 
-  // 2. 🎯 Kịch bản "Tối ưu Tín chỉ" (Maximize High-Credit Courses)
-  const handlePresetOptimizeCredits = () => {
-    if (!currentCourses) return;
-    const updated: Record<string, number> = {};
-    for (const course of currentCourses) {
-      const credits = course.credits || 0;
-      updated[course.course_code] = credits >= 3 ? 8.5 : 6.5;
-    }
-    setUserFinalExamScores(updated);
-  };
+  const selectedCoursesList = useMemo(() => {
+    return Object.entries(selectedImprovements)
+      .map(([code, newGpa]) => {
+        const course = completedCoursesByCode.get(code);
+        return course ? { course, newGpa4: newGpa } : null;
+      })
+      .filter(
+        (
+          item,
+        ): item is { course: WhatIfCompletedCourseItem; newGpa4: number } =>
+          item !== null,
+      );
+  }, [selectedImprovements, completedCoursesByCode]);
 
-  // 3. 🏆 Kịch bản "Săn Học bổng" (Honor Roll - Hướng tới GPA >= 3.6)
-  const handlePresetHonorRoll = () => {
-    if (!currentCourses) return;
-    const updated: Record<string, number> = {};
-    for (const course of currentCourses) {
-      const pred = predictionMap.get(course.course_code);
-      const weights = courseWeightsMap.get(course.course_code);
-      const finalW = weights?.finalWeight ?? 0.5;
-      const procW = weights?.processWeight ?? 0.5;
-      const proc = getProcessScore(
-        pred,
-        getEffectiveProcessOverrides(course.course_code),
-        weights,
-      ).score;
-      const reqA = Number(((8.5 - proc * procW) / finalW).toFixed(1));
-      if (reqA <= 10.0) {
-        updated[course.course_code] = Math.max(8.0, reqA);
-      } else {
-        const reqBPlus = Number(((8.0 - proc * procW) / finalW).toFixed(1));
-        updated[course.course_code] = Math.max(7.5, Math.min(10.0, reqBPlus));
-      }
-    }
-    setUserFinalExamScores(updated);
-  };
+  const selectedImprovementsPayload = useMemo(
+    () =>
+      selectedCoursesList.map((item) => ({
+        course_code: item.course.course_code,
+        new_gpa4: item.newGpa4,
+      })),
+    [selectedCoursesList],
+  );
 
-  // Khôi phục mặc định AI
-  const handleResetToPredictions = () => {
-    setUserFinalExamScores({});
-    setUserProcessMarks({});
-    setManualAiCheckCourse(null);
-    if (activeCourseCode) {
-      setSearchParams({ course: activeCourseCode });
-    } else {
-      setSearchParams({});
-    }
-  };
+  // Split unselected courses cleanly into Top 5 recommended retakes vs More drawer
+  const unselectedCourses = useMemo(
+    () =>
+      (context?.completed_courses ?? []).filter(
+        (c) => selectedImprovements[c.course_code] === undefined,
+      ),
+    [context?.completed_courses, selectedImprovements],
+  );
 
-  const handleSelectCourse = (code: string) => {
-    setSelectedCourseCode(code);
-    setSearchParams({ course: code });
-  };
+  const topSuggestedRetakes = useMemo(
+    () => unselectedCourses.filter((c) => c.is_improvable).slice(0, 5),
+    [unselectedCourses],
+  );
 
-  // Dynamic calculations based on simulated final exam scores & real weights
-  const {
-    baselineTermGpa,
-    simulatedTermGpa,
-    termGpaDelta,
-    currentCumulativeGpa,
-    projectedCumulativeGpa,
-    cumulativeGpaDelta,
-    totalTermCredits,
-    simulatedAtRiskCount,
-    baselineAtRiskCount,
-    disqualifiedCount,
-    courseSimulationDetails,
-  } = useMemo(() => {
-    if (!currentCourses || currentCourses.length === 0) {
-      return {
-        baselineTermGpa: 0,
-        simulatedTermGpa: 0,
-        termGpaDelta: 0,
-        currentCumulativeGpa: summary?.cumulative_gpa ?? 0,
-        projectedCumulativeGpa: summary?.cumulative_gpa ?? 0,
-        cumulativeGpaDelta: 0,
-        totalTermCredits: 0,
-        simulatedAtRiskCount: 0,
-        baselineAtRiskCount: 0,
-        disqualifiedCount: 0,
-        courseSimulationDetails: new Map<string, {
-          processScore: number;
-          finalExamScore: number;
-          finalWeightPct: number;
-          processWeightPct: number;
-          hasRealWeights: boolean;
-          totalScore10: number;
-          gpa4: number;
-          letter: string;
-          isDisqualified: boolean;
-          isAtRisk: boolean;
-        }>(),
-      };
-    }
-
-    const totalCredits = currentCourses.reduce(
-      (sum, c) => sum + (c.credits || 0),
-      0,
+  const moreUnselectedCourses = useMemo(() => {
+    const topCodes = new Set(topSuggestedRetakes.map((c) => c.course_code));
+    return unselectedCourses.filter(
+      (c) => !topCodes.has(c.course_code) && c.old_gpa4 < 4.0,
     );
-    const baselineGpa =
-      predictions?.predicted_semester_gpa4 ??
-      (summary?.cumulative_gpa ?? 3.0);
+  }, [unselectedCourses, topSuggestedRetakes]);
 
-    let simGradePoints = 0;
-    let simRiskCount = 0;
-    let disqCount = 0;
+  const filteredMoreCourses = useMemo(() => {
+    const q = courseSearch.trim().toLowerCase();
+    if (!q) return moreUnselectedCourses;
+    return moreUnselectedCourses.filter(
+      (c) =>
+        c.course_code.toLowerCase().includes(q) ||
+        (c.course_name?.toLowerCase().includes(q) ?? false) ||
+        (c.block_name_vi?.toLowerCase().includes(q) ?? false),
+    );
+  }, [moreUnselectedCourses, courseSearch]);
 
-    const detailsMap = new Map<string, {
-      processScore: number;
-      finalExamScore: number;
-      finalWeightPct: number;
-      processWeightPct: number;
-      hasRealWeights: boolean;
-      totalScore10: number;
-      gpa4: number;
-      letter: string;
-      isDisqualified: boolean;
-      isAtRisk: boolean;
-    }>();
+  // Tab 1 API fetch: POST /predictions/student/what-if/recommend
+  const runRecommend = useCallback(
+    async (goal: number, semesters: number) => {
+      if (!studentId || !context?.is_eligible) return;
 
-    for (const course of currentCourses) {
-      const pred = predictionMap.get(course.course_code);
-      const weights = courseWeightsMap.get(course.course_code);
-      const finalWeight = weights?.finalWeight ?? 0.5;
-      const processWeight = weights?.processWeight ?? 0.5;
+      recommendAbortRef.current?.abort();
+      const controller = new AbortController();
+      recommendAbortRef.current = controller;
 
-      const overrides = {
-        ...(course.course_code === preselectedCourse
-          ? preselectedProcessOverrides
-          : {}),
-        ...(userProcessMarks[course.course_code] ?? {}),
-      };
-      const procInfo = getProcessScore(pred, overrides, weights);
-      const processScore = procInfo.score;
+      setIsRecommending(true);
+      setRecommendError(null);
 
-      const defaultFinalExam =
-        course.course_code === preselectedCourse && targetFinalParam !== null
-          ? targetFinalParam
-          : (pred?.predicted_score10 ?? 7.0);
-      const finalExamScore =
-        userFinalExamScores[course.course_code] ?? defaultFinalExam;
-
-      // Rule: Final exam < 3.0 is a fail (điểm liệt)
-      const isDisqualified = finalExamScore < 3.0;
-
-      let totalScore10: number;
-      let gpa4: number;
-      let letter: string;
-
-      if (isDisqualified) {
-        totalScore10 = Number(finalExamScore.toFixed(1));
-        gpa4 = 0.0;
-        letter = "F";
-        disqCount += 1;
-        simRiskCount += 1;
-      } else {
-        totalScore10 = Number(
-          (processScore * processWeight + finalExamScore * finalWeight).toFixed(1),
+      try {
+        const result = await recommendStudentWhatIf(
+          {
+            student_id: studentId,
+            target_degree_gpa: goal,
+            remaining_semesters: semesters,
+            desired_max_remaining_gpa: null,
+            assumed_retake_target_gpa4: 3.5,
+            include_all_completed: false,
+          },
+          controller.signal,
         );
-        gpa4 = score10ToGpa4(totalScore10);
-        letter = score10ToLetter(totalScore10);
-
-        if (totalScore10 < 4.0) {
-          simRiskCount += 1;
+        if (!controller.signal.aborted) {
+          setRecommendData(result);
+        }
+      } catch (err: unknown) {
+        if (
+          controller.signal.aborted ||
+          (isAxiosError(err) && err.code === "ERR_CANCELED")
+        ) {
+          return;
+        }
+        const status = isAxiosError(err) ? err.response?.status : undefined;
+        setRecommendError(
+          status === 503
+            ? "Dịch vụ gợi ý lộ trình tạm thời bận (503). Vui lòng thử lại."
+            : "Không thể tải gợi ý lộ trình tốt nghiệp. Vui lòng thử lại.",
+        );
+      } finally {
+        if (recommendAbortRef.current === controller) {
+          setIsRecommending(false);
         }
       }
-
-      simGradePoints += gpa4 * (course.credits || 0);
-
-      detailsMap.set(course.course_code, {
-        processScore,
-        finalExamScore,
-        finalWeightPct: Math.round(finalWeight * 100),
-        processWeightPct: Math.round(processWeight * 100),
-        hasRealWeights: Boolean(weights?.hasRealWeights),
-        totalScore10,
-        gpa4,
-        letter,
-        isDisqualified,
-        isAtRisk: isDisqualified || totalScore10 < 4.0,
-      });
-    }
-
-    const simTermGpa = totalCredits > 0 ? simGradePoints / totalCredits : 0;
-    const termDelta = Number((simTermGpa - baselineGpa).toFixed(2));
-
-    const passedCredits = summary?.total_passed_credits ?? 0;
-    const curCumGpa = summary?.cumulative_gpa ?? 0;
-    const pastGradePoints = curCumGpa * passedCredits;
-
-    const projCumGpa =
-      passedCredits + totalCredits > 0
-        ? (pastGradePoints + simGradePoints) / (passedCredits + totalCredits)
-        : simTermGpa;
-    const cumDelta = Number((projCumGpa - curCumGpa).toFixed(2));
-
-    const baseRiskCount = predictions?.at_risk_count ?? 0;
-
-    return {
-      baselineTermGpa: baselineGpa,
-      simulatedTermGpa: Number(simTermGpa.toFixed(2)),
-      termGpaDelta: termDelta,
-      currentCumulativeGpa: curCumGpa,
-      projectedCumulativeGpa: Number(projCumGpa.toFixed(2)),
-      cumulativeGpaDelta: cumDelta,
-      totalTermCredits: totalCredits,
-      simulatedAtRiskCount: simRiskCount,
-      baselineAtRiskCount: baseRiskCount,
-      disqualifiedCount: disqCount,
-      courseSimulationDetails: detailsMap,
-    };
-  }, [
-    currentCourses,
-    predictions,
-    predictionMap,
-    courseWeightsMap,
-    userFinalExamScores,
-    userProcessMarks,
-    preselectedCourse,
-    preselectedProcessOverrides,
-    targetFinalParam,
-    summary,
-  ]);
-
-  // Selected course details & SHAP factors
-  const focusedCourse = useMemo(() => {
-    return currentCourses?.find((c) => c.course_code === activeCourseCode);
-  }, [currentCourses, activeCourseCode]);
-
-  const focusedPrediction = useMemo(() => {
-    return predictionMap.get(activeCourseCode);
-  }, [predictionMap, activeCourseCode]);
-
-  // Build debounced what_if_marks payload for AI verification on focused course
-  const focusedEffectiveOverrides = useMemo(() => {
-    if (!activeCourseCode) return {};
-    return {
-      ...(activeCourseCode === preselectedCourse
-        ? preselectedProcessOverrides
-        : {}),
-      ...(userProcessMarks[activeCourseCode] ?? {}),
-    };
-  }, [
-    activeCourseCode,
-    preselectedCourse,
-    preselectedProcessOverrides,
-    userProcessMarks,
-  ]);
-
-  const hasFocusedEdits = Boolean(
-    activeCourseCode &&
-      (userFinalExamScores[activeCourseCode] !== undefined ||
-        Object.keys(focusedEffectiveOverrides).length > 0 ||
-        (activeCourseCode === preselectedCourse && targetFinalParam !== null) ||
-        manualAiCheckCourse === activeCourseCode),
+    },
+    [studentId, context?.is_eligible],
   );
 
-  const focusedWhatIfMarks = useMemo<Record<string, number | null> | null>(() => {
-    if (!activeCourseCode || !hasFocusedEdits) return null;
-    const baseMarks = focusedPrediction?.current_marks ?? {};
-    const simFinal =
-      courseSimulationDetails.get(activeCourseCode)?.finalExamScore ??
-      userFinalExamScores[activeCourseCode];
+  // Auto-run Recommend when Tab 1 is active and goal/semesters change (250ms debounce)
+  useEffect(() => {
+    if (!context?.is_eligible || activeTab !== "recommend") return;
 
-    const merged: Record<string, number | null> = {};
-    for (const key of ["quiz", "lab", "btl", "giua_ky"] as const) {
-      const overrideVal = focusedEffectiveOverrides[key];
-      const baseVal = baseMarks[key];
-      if (overrideVal !== undefined) {
-        merged[key] = overrideVal;
-      } else if (baseVal !== undefined) {
-        merged[key] = baseVal;
-      }
-    }
-    if (simFinal !== undefined) {
-      merged.cuoi_ky = simFinal;
-    }
-    return merged;
+    const timer = window.setTimeout(() => {
+      void runRecommend(targetDegreeGpa, remainingSemesters);
+    }, 250);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
   }, [
-    activeCourseCode,
-    hasFocusedEdits,
-    focusedPrediction,
-    focusedEffectiveOverrides,
-    courseSimulationDetails,
-    userFinalExamScores,
+    context?.is_eligible,
+    activeTab,
+    targetDegreeGpa,
+    remainingSemesters,
+    runRecommend,
   ]);
 
-  const [debouncedWhatIf, setDebouncedWhatIf] = useState<{
-    courseCode: string;
-    marks: Record<string, number | null> | null;
-  }>({ courseCode: "", marks: null });
+  // Tab 2 API fetch: POST /predictions/student/what-if
+  const runSandboxSimulate = useCallback(
+    async (params: {
+      goal: number;
+      semesters: number;
+      improvements: Array<{ course_code: string; new_gpa4: number }>;
+      expectedGpa: number | null;
+      paramKey: string;
+    }) => {
+      if (!studentId || !context?.is_eligible) return;
 
+      simulateAbortRef.current?.abort();
+      const controller = new AbortController();
+      simulateAbortRef.current = controller;
+
+      setIsSimulating(true);
+      setSimulationError(null);
+
+      try {
+        const result = await simulateStudentWhatIf(
+          {
+            student_id: studentId,
+            target_degree_gpa: params.goal,
+            remaining_semesters: params.semesters,
+            course_improvements: params.improvements,
+            expected_remaining_gpa: params.expectedGpa,
+          },
+          controller.signal,
+        );
+        if (!controller.signal.aborted) {
+          lastSimulatedKeyRef.current = params.paramKey;
+          setSandboxSimulation(result);
+        }
+      } catch (err: unknown) {
+        if (
+          controller.signal.aborted ||
+          (isAxiosError(err) && err.code === "ERR_CANCELED")
+        ) {
+          return;
+        }
+        const status = isAxiosError(err) ? err.response?.status : undefined;
+        setSimulationError(
+          status === 503
+            ? "Dịch vụ mô phỏng hiện tạm thời bận (503). Vui lòng thử lại."
+            : "Không thể cập nhật kết quả mô phỏng. Vui lòng thử lại.",
+        );
+      } finally {
+        if (simulateAbortRef.current === controller) {
+          setIsSimulating(false);
+        }
+      }
+    },
+    [studentId, context?.is_eligible],
+  );
+
+  const sandboxParamKey = useMemo(
+    () =>
+      JSON.stringify({
+        goal: targetDegreeGpa,
+        semesters: remainingSemesters,
+        improvements: selectedImprovementsPayload,
+        expectedGpa: expectedRemainingGpa,
+      }),
+    [
+      targetDegreeGpa,
+      remainingSemesters,
+      selectedImprovementsPayload,
+      expectedRemainingGpa,
+    ],
+  );
+
+  // Auto-simulate when in Tab 2 and params differ from last simulated state (300ms debounce)
   useEffect(() => {
-    if (!activeCourseCode || !focusedWhatIfMarks) {
+    if (!context?.is_eligible || activeTab !== "sandbox") return;
+
+    if (skipNextSandboxSimulateRef.current) {
+      skipNextSandboxSimulateRef.current = false;
+      lastSimulatedKeyRef.current = sandboxParamKey;
       return;
     }
-    const timer = setTimeout(() => {
-      setDebouncedWhatIf({
-        courseCode: activeCourseCode,
-        marks: focusedWhatIfMarks,
+
+    if (lastSimulatedKeyRef.current === sandboxParamKey) {
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      void runSandboxSimulate({
+        goal: targetDegreeGpa,
+        semesters: remainingSemesters,
+        improvements: selectedImprovementsPayload,
+        expectedGpa: expectedRemainingGpa,
+        paramKey: sandboxParamKey,
       });
-    }, 400);
-    return () => clearTimeout(timer);
-  }, [activeCourseCode, focusedWhatIfMarks]);
+    }, 300);
 
-  const shouldVerifyWithAi = Boolean(
-    studentId &&
-      activeCourseCode &&
-      focusedWhatIfMarks &&
-      debouncedWhatIf.courseCode === activeCourseCode &&
-      debouncedWhatIf.marks !== null,
-  );
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [
+    context?.is_eligible,
+    activeTab,
+    sandboxParamKey,
+    targetDegreeGpa,
+    remainingSemesters,
+    selectedImprovementsPayload,
+    expectedRemainingGpa,
+    runSandboxSimulate,
+  ]);
 
-  const {
-    data: aiVerifiedResult,
-    isLoading: isLoadingAiVerify,
-    isFetching: isFetchingAiVerify,
-    refetch: refetchAiVerify,
-  } = useCourseCounterfactual(
-    studentId,
-    activeCourseCode || undefined,
-    activeSemesterCode,
-    targetGoalParam,
-    {
-      enabled: shouldVerifyWithAi,
-      whatIfMarks: debouncedWhatIf.marks,
-    },
-  );
+  // Cleanup on unmount
+  useEffect(() => {
+    return () => {
+      recommendAbortRef.current?.abort();
+      simulateAbortRef.current?.abort();
+    };
+  }, []);
 
-  const isLoading =
-    isLoadingCourses || isLoadingSummary || isLoadingPredictions;
+  // Copy recommended plan into Tab 2 without triggering duplicate POST /what-if
+  const handleCustomizeRecommendedPlan = () => {
+    if (!recommendData) {
+      setActiveTab("sandbox");
+      return;
+    }
+    const nextMap: Record<string, number> = {};
+    for (const item of recommendData.selected_courses) {
+      nextMap[item.course_code] = item.new_gpa4;
+    }
+    skipNextSandboxSimulateRef.current = true;
+    setSelectedImprovements(nextMap);
+    setEffortPreset("ai");
+    setCustomEffortGpa(null);
+    setSandboxSimulation(recommendData.simulation);
+    setSimulationError(null);
+    setActiveTab("sandbox");
+  };
 
-  return (
-    <div className="space-y-6 pb-12">
-      {/* 1. Page Header */}
-      <header className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <h1 className="font-heading text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
-            Giả lập Điểm Học tập What-If
-          </h1>
-          <p className="mt-1 text-sm text-slate-600">
-            Mô phỏng điểm thi cuối kỳ theo trọng số thật và đối chiếu giải thích XAI ·{" "}
-            <span className="font-medium text-slate-800">{activeSemesterLabel}</span>
-          </p>
-        </div>
-      </header>
+  const handleAddCourse = (course: WhatIfCompletedCourseItem) => {
+    const defaultTarget = getDefaultTargetGpaForCourse(course.old_gpa4);
+    if (defaultTarget === null) return;
+    setSelectedImprovements((prev) => ({
+      ...prev,
+      [course.course_code]: defaultTarget,
+    }));
+  };
 
-      {/* Error Recovery Banner */}
-      {(isSummaryError || isCoursesError) && (
-        <div
-          role="alert"
-          className="flex flex-col gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 sm:flex-row sm:items-center sm:justify-between"
-        >
-          <div className="flex items-center gap-2.5">
-            <AlertTriangle className="h-4 w-4 shrink-0 text-rose-600" aria-hidden="true" />
-            <span>Không thể tải đầy đủ dữ liệu học vụ cho trình giả lập. Vui lòng thử lại.</span>
-          </div>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              if (isSummaryError) void refetchSummary();
-              if (isCoursesError) void refetchCourses();
-            }}
-            className="h-8 w-fit cursor-pointer gap-1.5 border-rose-200 bg-white text-xs font-semibold text-rose-700 hover:bg-rose-100"
-          >
-            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Thử lại</span>
-          </Button>
-        </div>
-      )}
+  const handleRemoveCourse = (courseCode: string) => {
+    setSelectedImprovements((prev) => {
+      const next = { ...prev };
+      delete next[courseCode];
+      return next;
+    });
+  };
 
-      {/* 2. Active Target Course Focus Callout */}
-      {focusedCourse && (
-        <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-sidebar-accent/60 p-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-start gap-2.5">
-            <Zap className="mt-0.5 h-4.5 w-4.5 shrink-0 text-primary" aria-hidden="true" />
-            <div>
-              <p className="text-sm font-semibold text-slate-900">
-                Đang tập trung mô phỏng:{" "}
-                <span className="font-mono font-bold text-sidebar-accent-foreground">
-                  {focusedCourse.course_code}
-                </span>{" "}
-                · {focusedCourse.course_name}
-              </p>
-              <p className="mt-0.5 text-xs text-slate-600">
-                Kéo thanh trượt điểm cuối kỳ bên dưới để cập nhật GPA dự kiến và kiểm chứng lại bằng mô hình XAI.
-              </p>
-            </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-8 cursor-pointer border-slate-200 bg-white text-xs font-semibold text-sidebar-accent-foreground shadow-2xs hover:bg-white/80"
-              disabled={isFetchingAiVerify || !activeCourseCode}
-              onClick={() => {
-                if (!activeCourseCode) return;
-                setManualAiCheckCourse(activeCourseCode);
-                if (shouldVerifyWithAi) {
-                  void refetchAiVerify();
-                }
-              }}
-            >
-              <Sparkles
-                className={cn(
-                  "mr-1.5 h-3.5 w-3.5 text-primary",
-                  isFetchingAiVerify && "animate-spin",
-                )}
-                aria-hidden="true"
-              />
-              {isFetchingAiVerify ? "Đang kiểm chứng..." : "Kiểm chứng bằng AI"}
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-8 cursor-pointer border-slate-200 bg-white text-xs font-medium text-slate-700 shadow-2xs hover:bg-slate-50"
-              onClick={handleResetToPredictions}
-            >
-              <RotateCcw className="mr-1.5 h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
-              Khôi phục mặc định
-            </Button>
-          </div>
-        </div>
-      )}
+  const handleSetCourseTarget = (courseCode: string, gpa4: number) => {
+    setSelectedImprovements((prev) => ({
+      ...prev,
+      [courseCode]: gpa4,
+    }));
+  };
 
-      {/* Live XGBoost Verification Banner for Focused Course */}
-      {focusedCourse && shouldVerifyWithAi && (
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs">
-          {isLoadingAiVerify || isFetchingAiVerify ? (
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-              <div className="space-y-1.5">
-                <Skeleton className="h-4 w-56 bg-slate-100" />
-                <Skeleton className="h-3.5 w-72 bg-slate-100" />
-              </div>
-              <Skeleton className="h-8 w-36 bg-slate-100" />
-            </div>
-          ) : aiVerifiedResult ? (
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex items-start gap-2.5">
-                <div
-                  className={cn(
-                    "mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg",
-                    aiVerifiedResult.baseline.risk_level === "HIGH"
-                      ? "bg-rose-50 text-rose-600"
-                      : aiVerifiedResult.baseline.risk_level === "MEDIUM"
-                        ? "bg-amber-50 text-amber-600"
-                        : "bg-emerald-50 text-emerald-600",
-                  )}
-                >
-                  <Sparkles className="h-4 w-4" />
-                </div>
-                <div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-xs font-bold text-slate-900">
-                      Kiểm chứng Thực tế bởi Mô hình AI ({focusedCourse.course_code})
-                    </span>
-                    <Badge
-                      variant="outline"
-                      className={cn(
-                        "text-xs font-bold px-1.5 py-0",
-                        aiVerifiedResult.baseline.risk_level === "HIGH"
-                          ? "border-rose-300 bg-rose-50 text-rose-700"
-                          : aiVerifiedResult.baseline.risk_level === "MEDIUM"
-                            ? "border-amber-300 bg-amber-50 text-amber-700"
-                            : "border-emerald-300 bg-emerald-50 text-emerald-700",
-                      )}
-                    >
-                      {aiVerifiedResult.baseline.risk_level === "HIGH"
-                        ? "Nguy cơ cao"
-                        : aiVerifiedResult.baseline.risk_level === "MEDIUM"
-                          ? "Cần chú ý"
-                          : "An toàn"}
-                    </Badge>
-                  </div>
-                  <p className="mt-0.5 text-xs text-slate-600">
-                    Sau khi áp dụng điểm giả lập: Xác suất rớt AI còn{" "}
-                    <span className="font-mono font-bold text-slate-900">
-                      {Math.round(aiVerifiedResult.baseline.fail_probability * 100)}%
-                    </span>{" "}
-                    • Điểm AI dự kiến:{" "}
-                    <span className="font-mono font-bold text-blue-700">
-                      {aiVerifiedResult.baseline.predicted_score10.toFixed(1)}/10 (Hạng{" "}
-                      {aiVerifiedResult.baseline.predicted_letter_grade})
-                    </span>
-                    .
-                  </p>
-                </div>
-              </div>
+  const handleResetSandbox = () => {
+    simulateAbortRef.current?.abort();
+    lastSimulatedKeyRef.current = "";
+    setSelectedImprovements({});
+    setEffortPreset("ai");
+    setCustomEffortGpa(null);
+    setCourseSearch("");
+    setSimulationError(null);
+  };
 
-              {focusedPrediction && (
-                <div className="flex items-center gap-2 rounded-lg border border-slate-100 bg-slate-50 px-3 py-1.5 text-xs shrink-0">
-                  <span className="text-slate-500">Rủi ro gốc:</span>
-                  <span className="font-mono font-semibold text-slate-600 line-through">
-                    {Math.round(focusedPrediction.fail_probability * 100)}%
-                  </span>
-                  <ArrowRight className="h-3 w-3 text-slate-400" />
-                  <span className="font-mono font-bold text-emerald-700">
-                    {Math.round(aiVerifiedResult.baseline.fail_probability * 100)}%
-                  </span>
-                </div>
-              )}
-            </div>
-          ) : (
-            <div className="flex items-center gap-2 text-xs text-amber-800">
-              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
-              <span>
-                Dịch vụ kiểm chứng AI tạm thời gián đoạn (503). Kết quả tính theo trọng số vẫn đang cập nhật bình thường.
+  const isSandboxDirty =
+    selectedCoursesList.length > 0 || effortPreset !== "ai";
+
+  const activeSandboxSim =
+    sandboxSimulation ?? context?.baseline_simulation ?? null;
+
+  const handleSaveScenarioA = () => {
+    if (!activeSandboxSim) return;
+    setSavedScenarioA({
+      targetDegreeGpa,
+      remainingSemesters,
+      selectedImprovements: { ...selectedImprovements },
+      expectedRemainingGpa,
+      effortPreset,
+      simulation: activeSandboxSim,
+    });
+  };
+
+  const handleRestoreScenarioA = () => {
+    if (!savedScenarioA) return;
+    simulateAbortRef.current?.abort();
+    skipNextSandboxSimulateRef.current = true;
+    setCustomTargetGpa(savedScenarioA.targetDegreeGpa);
+    setCustomSemesters(savedScenarioA.remainingSemesters);
+    setSelectedImprovements({ ...savedScenarioA.selectedImprovements });
+    setEffortPreset(savedScenarioA.effortPreset);
+    setCustomEffortGpa(savedScenarioA.expectedRemainingGpa);
+    setSandboxSimulation(savedScenarioA.simulation);
+    setSimulationError(null);
+  };
+
+  const contextErrorStatus = isAxiosError(contextError)
+    ? contextError.response?.status
+    : undefined;
+
+  // Shared helper to render the collapsible capacity band + 5% retake bar cleanly
+  const renderCapacityAndRegulationDetails = (
+    sim: StudentWhatIfSimulation,
+    goalGpa: number,
+  ) => {
+    const band = extractCapacityBand(sim);
+    const retakePct = sim.retake_ratio * 100;
+
+    return (
+      <div className="space-y-4 rounded-xl border border-slate-200 bg-slate-50/50 p-4 text-xs tabular-nums">
+        {/* Capacity Band */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between text-slate-600">
+            <div className="flex items-center gap-1.5">
+              <span className="font-semibold text-slate-700">
+                Vùng năng lực dự kiến
               </span>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <button
+                      type="button"
+                      aria-label="Giải thích khoảng dự báo năng lực"
+                      className="inline-flex cursor-pointer items-center text-slate-400 hover:text-slate-700"
+                    />
+                  }
+                >
+                  <Info className="h-3.5 w-3.5" aria-hidden="true" />
+                </TooltipTrigger>
+                <TooltipContent className="max-w-xs">
+                  Dải xanh biểu diễn khoảng điểm GPA mỗi kỳ bạn có khả năng đạt
+                  được từ mức thận trọng đến mức tích cực, ước lượng dựa trên
+                  lịch sử học tập cá nhân.
+                </TooltipContent>
+              </Tooltip>
             </div>
-          )}
-        </div>
-      )}
-
-      {/* 3. Main Simulator Content */}
-      {isLoading ? (
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-          <Card className="border-slate-200 bg-white p-6 shadow-xs lg:col-span-2">
-            <div className="space-y-4">
-              <Skeleton className="h-6 w-48" />
-              <Skeleton className="h-4 w-72" />
-              <div className="space-y-4 pt-4">
-                {[1, 2, 3].map((i) => (
-                  <Skeleton key={i} className="h-28 w-full rounded-lg" />
-                ))}
-              </div>
-            </div>
-          </Card>
-          <Card className="border-slate-200 bg-white p-6 shadow-xs">
-            <div className="space-y-4">
-              <Skeleton className="h-6 w-36" />
-              <Skeleton className="h-24 w-full rounded-xl" />
-              <Skeleton className="h-20 w-full rounded-xl" />
-            </div>
-          </Card>
-        </div>
-      ) : summary?.is_graduated ? (
-        <Card className="border-slate-200 bg-white p-8 text-center shadow-xs">
-          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-emerald-50 text-emerald-600">
-            <GraduationCap className="h-7 w-7" />
-          </div>
-          <h3 className="mt-3 text-lg font-bold text-slate-800">
-            Đã Hoàn Thành Chương Trình Đào Tạo
-          </h3>
-          <p className="mx-auto mt-1 max-w-md text-sm text-slate-500">
-            Sinh viên đã tốt nghiệp và không còn môn học đăng ký trong học kỳ hiện tại để thực hiện mô phỏng điểm số.
-          </p>
-          <Button
-            className="mt-4"
-            variant="outline"
-            onClick={() => navigate("/student/overview")}
-          >
-            Quay lại Tổng quan
-          </Button>
-        </Card>
-      ) : !currentCourses || currentCourses.length === 0 ? (
-        <Card className="border-slate-200 bg-white p-8 text-center shadow-xs">
-          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-slate-100 text-slate-500">
-            <BookOpen className="h-7 w-7" />
-          </div>
-          <h3 className="mt-3 text-lg font-bold text-slate-800">
-            Không Tìm Thấy Môn Học Đang Đăng Ký
-          </h3>
-          <p className="mx-auto mt-1 max-w-md text-sm text-slate-500">
-            Không có môn học nào đang được đăng ký trong học kỳ hiện tại. Vui lòng đăng ký môn học để mở khóa tính năng mô phỏng.
-          </p>
-          <Button
-            className="mt-4"
-            variant="outline"
-            onClick={() => navigate("/student/overview")}
-          >
-            Quay lại Tổng quan
-          </Button>
-        </Card>
-      ) : (
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-          {/* CỘT TRÁI (2 Cols): Giả lập Điểm thi Cuối kỳ & Giải thích SHAP */}
-          <div className="space-y-6 lg:col-span-2">
-            {/* Thẻ Giả Lập Điểm Thi Cuối Kỳ */}
-            <Card className="border-slate-200 bg-white shadow-xs">
-              <CardHeader className="pb-4">
-                <div className="flex flex-col gap-3">
-                  <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
-                    <div>
-                      <CardTitle className="flex items-center gap-2 text-lg font-bold text-slate-900">
-                        <SlidersHorizontal className="h-5 w-5 text-blue-700" />
-                        Giả lập Điểm thi Cuối kỳ
-                      </CardTitle>
-                      <CardDescription className="text-xs text-slate-500">
-                        Điều chỉnh điểm thi cuối kỳ và các cột quá trình (tự động áp dụng trọng số thật của môn học) để tính điểm tổng kết.
-                      </CardDescription>
-                    </div>
-                  </div>
-
-                  {/* ⭐ CẢI TIẾN 2: 3 Kịch bản Thông minh (Smart Presets) sát thực tế */}
-                  <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-100 bg-slate-50/70 p-2.5">
-                    <span className="text-xs font-bold text-slate-700 flex items-center gap-1">
-                      <Target className="h-3.5 w-3.5 text-blue-600" />
-                      Kịch bản nhanh:
-                    </span>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="h-8 cursor-pointer border-slate-200 bg-white text-xs font-semibold text-emerald-700 shadow-2xs hover:border-emerald-300 hover:bg-emerald-50"
-                      onClick={handlePresetPassAll}
-                    >
-                      <ShieldCheck className="mr-1 h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
-                      Đạt tất cả môn
-                    </Button>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="h-8 cursor-pointer border-slate-200 bg-white text-xs font-semibold text-sidebar-accent-foreground shadow-2xs hover:bg-sidebar-accent"
-                      onClick={handlePresetOptimizeCredits}
-                    >
-                      <Target className="mr-1 h-3.5 w-3.5 text-primary" aria-hidden="true" />
-                      Tối ưu môn 3–4 TC
-                    </Button>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="h-8 cursor-pointer border-slate-200 bg-white text-xs font-semibold text-amber-800 shadow-2xs hover:border-amber-300 hover:bg-amber-50"
-                      onClick={handlePresetHonorRoll}
-                    >
-                      <Award className="mr-1 h-3.5 w-3.5 text-amber-600" aria-hidden="true" />
-                      Mục tiêu GPA ≥ 3.6
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="cursor-pointer text-xs font-medium text-slate-500 hover:text-slate-800"
-                      onClick={handleResetToPredictions}
-                    >
-                      <RotateCcw className="mr-1 h-3 w-3" />
-                      Mặc định AI
-                    </Button>
-                  </div>
-                </div>
-              </CardHeader>
-
-              <CardContent className="space-y-4">
-                {currentCourses.map((course) => {
-                  const pred = predictionMap.get(course.course_code);
-                  const sim = courseSimulationDetails.get(course.course_code);
-                  const isTarget = course.course_code === activeCourseCode;
-
-                  const finalExamScore = sim?.finalExamScore ?? (pred?.predicted_score10 ?? 7.0);
-                  const processScore = sim?.processScore ?? 6.5;
-                  const totalScore10 = sim?.totalScore10 ?? 7.0;
-                  const gpa4 = sim?.gpa4 ?? 3.0;
-                  const letter = sim?.letter ?? "B";
-                  const isDisqualified = sim?.isDisqualified ?? false;
-
-                  const weights = courseWeightsMap.get(course.course_code);
-                  const overrides = getEffectiveProcessOverrides(course.course_code);
-                  const procInfo = getProcessScore(pred, overrides, weights);
-                  const finalWeightPct = sim?.finalWeightPct ?? 50;
-                  const processWeightPct = sim?.processWeightPct ?? 50;
-                  const editableProcessKeys: Array<{
-                    key: ProcessComponentKey;
-                    label: string;
-                  }> = [
-                    { key: "quiz" as const, label: "Quiz" },
-                    { key: "lab" as const, label: "Lab" },
-                    { key: "btl" as const, label: "BTL" },
-                    { key: "giua_ky" as const, label: "Giữa kỳ" },
-                  ].filter((item) => {
-                    const hasWeight =
-                      weights?.hasRealWeights &&
-                      weights.componentWeights[item.key] > 0;
-                    const hasBaseMark =
-                      pred?.current_marks?.[item.key] !== null &&
-                      pred?.current_marks?.[item.key] !== undefined;
-                    const hasOverride = overrides[item.key] !== undefined;
-                    return hasWeight || hasBaseMark || hasOverride;
-                  });
-
-                  // Feasibility assessment for this course
-                  const feasibility = getFeasibilityInfo(
-                    finalExamScore,
-                    pred?.predicted_score10,
-                    pred?.risk_level
-                  );
-
-                  return (
-                    <div
-                      key={course.class_id || course.course_code}
-                      className={cn(
-                        "rounded-xl border p-4 transition-all",
-                        isTarget
-                          ? "border-blue-400 bg-blue-50/20 ring-1 ring-blue-300 shadow-2xs"
-                          : "border-slate-200 bg-white hover:border-slate-300",
-                      )}
-                    >
-                      {/* Course Header & LMS Info */}
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-mono text-sm font-bold text-slate-900">
-                            {course.course_code}
-                          </span>
-                          <span className="text-sm font-semibold text-slate-800">
-                            {course.course_name}
-                          </span>
-                          <Badge
-                            variant="secondary"
-                            className="h-5 border border-slate-200 bg-slate-100 text-xs font-medium text-slate-700"
-                          >
-                            {course.credits} tín chỉ
-                          </Badge>
-                          {course.class_group && (
-                            <Badge
-                              variant="outline"
-                              className="h-5 border-slate-200 bg-white text-xs font-medium text-slate-600"
-                            >
-                              Nhóm {course.class_group}
-                            </Badge>
-                          )}
-                        </div>
-
-                        {/* Baseline AI Status & Inspect Button */}
-                        {pred && (
-                          <div className="flex items-center gap-1.5">
-                            <Badge
-                              variant="outline"
-                              className={cn(
-                                "text-xs font-semibold",
-                                pred.risk_level === "HIGH" &&
-                                  "border-rose-200 bg-rose-50 text-rose-700",
-                                pred.risk_level === "MEDIUM" &&
-                                  "border-amber-200 bg-amber-50 text-amber-700",
-                                pred.risk_level === "LOW" &&
-                                  "border-emerald-200 bg-emerald-50 text-emerald-700",
-                              )}
-                            >
-                              Dự báo AI: {pred.risk_level === "HIGH" ? "Nguy cơ cao" : pred.risk_level === "MEDIUM" ? "Cần chú ý" : "An toàn"} ({Math.round(pred.fail_probability * 100)}% rớt)
-                            </Badge>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              className={cn(
-                                "h-6 px-2 text-xs font-semibold cursor-pointer",
-                                isTarget
-                                  ? "bg-blue-100 text-blue-800"
-                                  : "text-blue-600 hover:bg-blue-50",
-                              )}
-                              onClick={() =>
-                                handleSelectCourse(course.course_code)
-                              }
-                            >
-                              {isTarget ? "Đang xem SHAP" : "Xem SHAP"}
-                            </Button>
-                          </div>
-                        )}
-                      </div>
-
-                      {/* ⭐ CẢI TIẾN 1: Điểm Quá Trình (LMS) + Thanh Trượt Điểm Thi Cuối Kỳ */}
-                      <div className="mt-3.5 rounded-lg border border-slate-100 bg-slate-50/60 p-3">
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                          <div className="flex items-center gap-2">
-                            <span className="font-semibold text-slate-700">
-                              Điểm Quá trình:
-                            </span>
-                            <span className="font-mono font-bold text-slate-900">
-                              {processScore.toFixed(1)}/10
-                            </span>
-                            <span className="text-xs text-slate-400">
-                              (Tỷ trọng {processWeightPct}%{sim?.hasRealWeights ? " thật" : ""} • {procInfo.marksSummary})
-                            </span>
-                          </div>
-
-                          <div className="flex items-center gap-1.5">
-                            <span className="text-slate-500">Tổng kết giả định:</span>
-                            {isDisqualified ? (
-                              <Badge variant="destructive" className="text-xs font-bold">
-                                Điểm liệt (F)
-                              </Badge>
-                            ) : (
-                              <Badge
-                                variant="outline"
-                                className={cn(
-                                  "font-mono text-xs font-bold",
-                                  totalScore10 >= 8.5
-                                    ? "border-emerald-300 bg-emerald-50 text-emerald-700"
-                                    : totalScore10 >= 7.0
-                                      ? "border-blue-300 bg-blue-50 text-blue-700"
-                                      : totalScore10 >= 4.0
-                                        ? "border-slate-300 bg-white text-slate-800"
-                                        : "border-rose-300 bg-rose-50 text-rose-700"
-                                )}
-                              >
-                                {totalScore10.toFixed(1)}/10 • {letter} (GPA {gpa4.toFixed(1)})
-                              </Badge>
-                            )}
-                          </div>
-                        </div>
-
-                        {/* Thanh trượt Điểm thi Cuối kỳ */}
-                        <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-4">
-                          <div className="flex-1">
-                            <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
-                              <span>Điểm thi Cuối kỳ (Tỷ trọng {finalWeightPct}%)</span>
-                              <span className="font-mono font-bold text-blue-700">
-                                {finalExamScore.toFixed(1)} / 10
-                              </span>
-                            </div>
-                            <input
-                              type="range"
-                              min="0"
-                              max="10"
-                              step="0.5"
-                              value={finalExamScore}
-                              onChange={(e) =>
-                                handleFinalExamChange(
-                                  course.course_code,
-                                  parseFloat(e.target.value),
-                                )
-                              }
-                              className={cn(
-                                "h-2 w-full cursor-pointer",
-                                isDisqualified ? "accent-rose-600" : "accent-blue-700"
-                              )}
-                              aria-label={`Điểm thi cuối kỳ cho ${course.course_name}`}
-                            />
-                            <div className="mt-1 flex justify-between text-xs text-slate-500 tabular-nums">
-                              <span>0</span>
-                              <span className="font-semibold text-amber-700">3.0 (Liệt)</span>
-                              <span>4.0 (Đạt)</span>
-                              <span>7.0 (B)</span>
-                              <span>8.5 (A)</span>
-                              <span>10</span>
-                            </div>
-                          </div>
-                        </div>
-
-                        {/* Optional Component Sliders for Focused Course (Quiz / Lab / BTL / Giữa kỳ) */}
-                        {isTarget && editableProcessKeys.length > 0 && (
-                          <div className="mt-3 border-t border-slate-200/70 pt-3">
-                            <p className="mb-2 text-xs font-semibold text-slate-600">
-                              Điều chỉnh thêm cột điểm quá trình (theo Counterfactual):
-                            </p>
-                            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                              {editableProcessKeys.map((item) => {
-                                const baseVal = pred?.current_marks?.[item.key];
-                                const val =
-                                  overrides[item.key] ??
-                                  (baseVal !== null && baseVal !== undefined
-                                    ? Number(baseVal)
-                                    : 6.0);
-                                return (
-                                  <div
-                                    key={item.key}
-                                    className="rounded-md border border-slate-200/70 bg-white px-2.5 py-2"
-                                  >
-                                    <div className="mb-1 flex items-center justify-between text-xs">
-                                      <span className="font-medium text-slate-600">
-                                        {item.label}
-                                      </span>
-                                      <span className="font-mono font-bold text-slate-800">
-                                        {val.toFixed(1)}/10
-                                      </span>
-                                    </div>
-                                    <input
-                                      type="range"
-                                      min="0"
-                                      max="10"
-                                      step="0.5"
-                                      value={val}
-                                      onChange={(e) =>
-                                        handleProcessMarkChange(
-                                          course.course_code,
-                                          item.key,
-                                          parseFloat(e.target.value),
-                                        )
-                                      }
-                                      className="h-1.5 w-full cursor-pointer accent-blue-600"
-                                      aria-label={`Điểm ${item.label} cho ${course.course_name}`}
-                                    />
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        )}
-                      </div>
-
-                      {/* ⭐ CẢI TIẾN 4: Thẻ Đánh giá Mức độ Khả thi (Feasibility Gauge) */}
-                      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <div className="flex items-center gap-2">
-                          <Badge
-                            variant="outline"
-                            className={cn("gap-1 px-2 py-0.5 text-xs font-semibold", feasibility.badgeClass)}
-                          >
-                            {feasibility.level === "safe" ? (
-                              <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                            ) : feasibility.level === "challenging" ? (
-                              <Zap className="h-3.5 w-3.5" aria-hidden="true" />
-                            ) : (
-                              <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
-                            )}
-                            <span>{feasibility.label}</span>
-                          </Badge>
-                          <span className="text-xs leading-snug text-slate-600">
-                            {feasibility.message}
-                          </span>
-                        </div>
-
-                        {pred?.predicted_score10 !== undefined && (
-                          <span className="text-xs text-slate-400 shrink-0">
-                            AI ước tính: <span className="font-semibold text-slate-600">{pred.predicted_score10.toFixed(1)}/10</span>
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </CardContent>
-            </Card>
-
-            {/* TreeSHAP Explainable AI Insights Card (Việt hóa chuẩn) */}
-            {focusedCourse && (
-              <Card className="border-slate-200 bg-white shadow-xs">
-                <CardHeader className="pb-3">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <CardTitle className="flex items-center gap-2 text-base font-bold text-slate-900">
-                        <Sparkles className="h-4.5 w-4.5 text-blue-600" />
-                        Giải thích TreeSHAP: {focusedCourse.course_code}
-                      </CardTitle>
-                      <CardDescription className="text-xs text-slate-500">
-                        Các yếu tố học thuật gốc rễ tác động đến kết quả học phần {focusedCourse.course_name}
-                      </CardDescription>
-                    </div>
-                    {focusedPrediction && (
-                      <Badge
-                        variant="outline"
-                        className={cn(
-                          "px-2 py-0.5 text-xs font-semibold",
-                          focusedPrediction.risk_level === "HIGH" &&
-                            "border-rose-200 bg-rose-50 text-rose-700",
-                          focusedPrediction.risk_level === "MEDIUM" &&
-                            "border-amber-200 bg-amber-50 text-amber-700",
-                          focusedPrediction.risk_level === "LOW" &&
-                            "border-emerald-200 bg-emerald-50 text-emerald-700",
-                        )}
-                      >
-                        {focusedPrediction.risk_level === "HIGH" ? "Nguy cơ cao" : focusedPrediction.risk_level === "MEDIUM" ? "Rủi ro vừa" : "An toàn"}
-                      </Badge>
-                    )}
-                  </div>
-                </CardHeader>
-
-                <CardContent className="space-y-3 pt-1">
-                  {focusedPrediction?.top_shap_factors &&
-                  focusedPrediction.top_shap_factors.length > 0 ? (
-                    <div className="space-y-2.5">
-                      {focusedPrediction.top_shap_factors.map(
-                        (factor, index) => {
-                          const isRiskIncrease =
-                            factor.impact === "INCREASE_RISK";
-                          const isRiskDecrease =
-                            factor.impact === "DECREASE_RISK";
-                          const featureInfo = formatFeatureName(factor.feature);
-
-                          return (
-                            <div
-                              key={index}
-                              className={cn(
-                                "flex items-start gap-3 rounded-lg border p-3 text-xs transition-colors",
-                                isRiskIncrease &&
-                                  "border-rose-200 bg-rose-50/50 text-rose-900",
-                                isRiskDecrease &&
-                                  "border-emerald-200 bg-emerald-50/50 text-emerald-900",
-                                !isRiskIncrease &&
-                                  !isRiskDecrease &&
-                                  "border-slate-200 bg-slate-50/50 text-slate-800",
-                              )}
-                            >
-                              <div
-                                className={cn(
-                                  "mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full",
-                                  isRiskIncrease &&
-                                    "bg-rose-100 text-rose-700",
-                                  isRiskDecrease &&
-                                    "bg-emerald-100 text-emerald-700",
-                                  !isRiskIncrease &&
-                                    !isRiskDecrease &&
-                                    "bg-slate-200 text-slate-700",
-                                )}
-                              >
-                                {isRiskIncrease && (
-                                  <TrendingUp className="h-3 w-3" />
-                                )}
-                                {isRiskDecrease && (
-                                  <TrendingDown className="h-3 w-3" />
-                                )}
-                                {!isRiskIncrease && !isRiskDecrease && (
-                                  <ShieldCheck className="h-3 w-3" />
-                                )}
-                              </div>
-
-                              <div className="flex-1">
-                                <div className="flex items-center justify-between">
-                                  <span className="font-semibold text-xs text-slate-900">
-                                    {featureInfo.label}
-                                  </span>
-                                  <Badge
-                                    variant="outline"
-                                    className={cn(
-                                      "text-xs font-semibold h-4.5 px-1.5",
-                                      isRiskIncrease &&
-                                        "border-rose-300 bg-white text-rose-700",
-                                      isRiskDecrease &&
-                                        "border-emerald-300 bg-white text-emerald-700",
-                                      !isRiskIncrease &&
-                                        !isRiskDecrease &&
-                                        "border-slate-300 bg-white text-slate-700",
-                                    )}
-                                  >
-                                    {isRiskIncrease && "Tăng rủi ro"}
-                                    {isRiskDecrease && "Giảm rủi ro"}
-                                    {!isRiskIncrease &&
-                                      !isRiskDecrease &&
-                                      "Trung tính"}
-                                  </Badge>
-                                </div>
-                                <p className="mt-1 text-xs leading-relaxed text-slate-700">
-                                  {factor.description ||
-                                    (isRiskDecrease
-                                      ? `${featureInfo.label} có chỉ số tốt, tạo điểm tựa bảo vệ và kéo giảm nguy cơ rớt môn.`
-                                      : `${featureInfo.label} đang ở mức bất lợi, làm gia tăng nguy cơ rớt học phần.`)}
-                                </p>
-                              </div>
-                            </div>
-                          );
-                        },
-                      )}
-                    </div>
-                  ) : (
-                    <div className="rounded-lg border border-slate-100 bg-slate-50 p-4 text-center text-xs text-slate-500">
-                      Mô hình đánh giá điểm tích lũy tiên quyết, dữ liệu chuyên cần và độ khó của môn học để xác định các yếu tố rủi ro.
-                    </div>
-                  )}
-                </CardContent>
-              </Card>
+            {band && (
+              <span className="font-semibold text-slate-800">
+                {band.low.toFixed(2)} – {band.high.toFixed(2)}
+              </span>
             )}
           </div>
 
-          {/* CỘT PHẢI (1 Col): Kết quả Dự phóng Học kỳ */}
-          <div className="space-y-6">
-            <Card className="border-slate-200 bg-white shadow-xs">
-              <CardHeader>
-                <CardTitle className="text-lg font-bold text-slate-900">
-                  Kết quả Dự phóng Học kỳ
-                </CardTitle>
-                <CardDescription className="text-xs text-slate-500">
-                  Chỉ số ước tính thời gian thực dựa trên điểm thi cuối kỳ bạn vừa kéo thử
-                </CardDescription>
-              </CardHeader>
-
-              <CardContent className="space-y-5">
-                {/* Projected Term GPA */}
-                <div className="rounded-xl bg-slate-900 p-5 text-white shadow-xs">
-                  <div className="flex items-center justify-between">
-                    <p className="text-xs font-medium uppercase tracking-wider text-slate-300">
-                      GPA Dự phóng Học kỳ
-                    </p>
-                    <Badge
-                      variant="outline"
-                      className="border-slate-700 bg-slate-800 text-xs text-slate-300"
-                    >
-                      {activeSemesterLabel}
-                    </Badge>
-                  </div>
-                  <div className="mt-2 flex items-baseline gap-2 tabular-nums">
-                    <span className="text-3xl font-extrabold tracking-tight text-white">
-                      {simulatedTermGpa.toFixed(2)}
-                    </span>
-                    <span
-                      className={cn(
-                        "text-xs font-semibold",
-                        termGpaDelta > 0 && "text-emerald-400",
-                        termGpaDelta < 0 && "text-rose-400",
-                        termGpaDelta === 0 && "text-slate-300",
-                      )}
-                    >
-                      {termGpaDelta > 0 && `+${termGpaDelta.toFixed(2)} tăng so với AI`}
-                      {termGpaDelta < 0 && `${termGpaDelta.toFixed(2)} giảm so với AI`}
-                      {termGpaDelta === 0 && "Trùng khớp AI"}
-                    </span>
-                  </div>
-                  <div className="mt-2 flex items-center justify-between text-xs text-slate-300 tabular-nums">
-                    <span>{totalTermCredits} tín chỉ đăng ký</span>
-                    <span>
-                      Mức AI gốc:{" "}
-                      <span className="font-semibold text-white">
-                        {baselineTermGpa.toFixed(2)}
-                      </span>
-                    </span>
-                  </div>
-                </div>
-
-                {/* Projected Cumulative GPA */}
-                <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-4">
-                  <p className="text-xs font-medium uppercase tracking-wider text-slate-500">
-                    GPA Tích lũy Dự phóng
-                  </p>
-                  <div className="mt-1.5 flex items-baseline justify-between">
-                    <div className="flex items-baseline gap-2">
-                      <span className="text-2xl font-bold text-slate-900">
-                        {projectedCumulativeGpa.toFixed(2)}
-                      </span>
-                      <span className="text-xs text-slate-500">
-                        (Hiện tại: {currentCumulativeGpa.toFixed(2)})
-                      </span>
-                    </div>
-                    {cumulativeGpaDelta !== 0 && (
-                      <Badge
-                        variant="outline"
-                        className={cn(
-                          "text-xs font-semibold",
-                          cumulativeGpaDelta > 0 &&
-                            "border-emerald-200 bg-emerald-50 text-emerald-700",
-                          cumulativeGpaDelta < 0 &&
-                            "border-rose-200 bg-rose-50 text-rose-700",
-                        )}
-                      >
-                        {cumulativeGpaDelta > 0
-                          ? `+${cumulativeGpaDelta.toFixed(2)}`
-                          : cumulativeGpaDelta.toFixed(2)}
-                      </Badge>
-                    )}
-                  </div>
-                </div>
-
-                {/* Risk Level Shift */}
+          <div className="relative h-3 w-full rounded-full bg-slate-200/80">
+            {band && (
+              <>
                 <div
-                  className={cn(
-                    "rounded-xl border p-4 transition-colors",
-                    simulatedAtRiskCount === 0
-                      ? "border-emerald-200 bg-emerald-50/70"
-                      : simulatedAtRiskCount === 1
-                        ? "border-amber-200 bg-amber-50/70"
-                        : "border-rose-200 bg-rose-50/70",
-                  )}
-                >
-                  <div className="flex items-center gap-2">
-                    <Sparkles
-                      className={cn(
-                        "h-4 w-4",
-                        simulatedAtRiskCount === 0
-                          ? "text-emerald-700"
-                          : simulatedAtRiskCount === 1
-                            ? "text-amber-700"
-                            : "text-rose-700",
-                      )}
-                    />
-                    <span
-                      className={cn(
-                        "text-xs font-bold uppercase tracking-wide",
-                        simulatedAtRiskCount === 0
-                          ? "text-emerald-900"
-                          : simulatedAtRiskCount === 1
-                            ? "text-amber-900"
-                            : "text-rose-900",
-                      )}
-                    >
-                      Chuyển dịch Mức độ Rủi ro
-                    </span>
-                  </div>
+                  style={{
+                    left: `${(band.low / 4) * 100}%`,
+                    width: `${Math.max(2, ((band.high - band.low) / 4) * 100)}%`,
+                  }}
+                  className="absolute inset-y-0.5 rounded-full bg-emerald-200"
+                />
+                <div
+                  title={`Năng lực trung bình dự kiến: ${band.mid.toFixed(2)}`}
+                  style={{ left: `${(band.mid / 4) * 100}%` }}
+                  className="absolute top-1/2 size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-emerald-700 ring-1 ring-white"
+                />
+              </>
+            )}
+            <div
+              title={`Mốc cần đạt: ${sim.required_gpa_remaining.toFixed(2)}`}
+              style={{
+                left: `${Math.min(
+                  100,
+                  Math.max(0, (sim.required_gpa_remaining / 4) * 100),
+                )}%`,
+              }}
+              className="absolute top-1/2 size-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-blue-600 ring-2 ring-white"
+            />
+          </div>
 
-                  <div className="mt-2.5 flex items-center gap-2 text-sm">
-                    <span className="text-xs text-slate-500 line-through">
-                      {baselineAtRiskCount > 0
-                        ? `${baselineAtRiskCount} môn nguy cơ`
-                        : "AI: An toàn"}
-                    </span>
-                    <ArrowRight className="h-3.5 w-3.5 text-slate-400" />
-                    <span
-                      className={cn(
-                        "font-bold text-sm",
-                        simulatedAtRiskCount === 0
-                          ? "text-emerald-700"
-                          : simulatedAtRiskCount === 1
-                            ? "text-amber-700"
-                            : "text-rose-700",
-                      )}
-                    >
-                      {simulatedAtRiskCount === 0
-                        ? "An toàn tuyệt đối (0 môn rớt)"
-                        : `${simulatedAtRiskCount} môn có nguy cơ`}
-                    </span>
-                  </div>
-
-                  <p className="mt-2 text-xs leading-relaxed text-slate-600">
-                    {disqualifiedCount > 0 ? (
-                      <span className="text-rose-700 font-semibold">
-                        Cảnh báo: Có {disqualifiedCount} môn đang bị điểm liệt cuối kỳ (&lt; 3.0). Cần điều chỉnh điểm thi cuối kỳ ngay!
-                      </span>
-                    ) : simulatedAtRiskCount === 0 ? (
-                      "Tất cả các môn đều đạt trên ngưỡng qua môn (≥ 4.0) và không bị điểm liệt. Nguy cơ rớt học kỳ được triệt tiêu hoàn toàn."
-                    ) : (
-                      `Hiện có ${simulatedAtRiskCount} môn đang dưới 4.0 hoặc có nguy cơ. Hãy tập trung ưu tiên cho các môn này khi ôn thi.`
-                    )}
-                  </p>
-                </div>
-
-                {/* ⭐ CẢI TIẾN 4: Thẻ Đánh giá Khả thi Toàn kỳ (Feasibility Overview) */}
-                <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-2.5">
-                  <div className="flex items-center gap-1.5 font-bold text-xs text-slate-800">
-                    <CheckCircle2 className="h-4 w-4 text-blue-600" />
-                    Đánh giá Mức độ Khả thi Kịch bản
-                  </div>
-
-                  <p className="text-xs text-slate-600 leading-relaxed">
-                    {disqualifiedCount > 0
-                      ? "Kịch bản hiện tại có môn bị điểm liệt, không hợp lệ theo quy chế thi."
-                      : termGpaDelta > 0.6
-                        ? "Kịch bản này đòi hỏi nỗ lực bứt phá lớn trong kỳ thi cuối kỳ so với dự báo AI hiện tại."
-                        : termGpaDelta > 0
-                          ? "Kịch bản tích cực, hoàn toàn khả thi nếu bạn duy trì kỷ luật ôn tập tốt."
-                          : "Kịch bản rất sát với phong độ thực tế dự báo của bạn."}
-                  </p>
-                </div>
-
-                {/* Nút Reset */}
-                <Button
-                  variant="outline"
-                  className="w-full cursor-pointer border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                  onClick={handleResetToPredictions}
-                >
-                  <RefreshCw className="mr-2 h-3.5 w-3.5 text-slate-500" />
-                  Khôi phục Mặc định AI
-                </Button>
-              </CardContent>
-            </Card>
+          <div className="flex items-center justify-between text-slate-500">
+            <span>0.0</span>
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              {band && (
+                <span className="inline-flex items-center gap-1">
+                  <span className="h-2 w-2 rounded-full bg-emerald-600" />
+                  <span>Năng lực ({band.mid.toFixed(2)})</span>
+                </span>
+              )}
+              <span className="inline-flex items-center gap-1 font-semibold text-blue-700">
+                <span className="h-2 w-2 rounded-full bg-blue-600" />
+                <span>Mốc cần ({sim.required_gpa_remaining.toFixed(2)})</span>
+              </span>
+            </div>
+            <span>4.0</span>
           </div>
         </div>
-      )}
-    </div>
+
+        {/* 5% Retake Regulation */}
+        <div className="space-y-1.5 border-t border-slate-200/80 pt-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold text-slate-700">
+              Hạn mức tín chỉ học lại (tối đa 5.0%):
+            </span>
+            <span
+              className={cn(
+                "font-bold",
+                sim.exceeds_retake_cap ? "text-rose-700" : "text-slate-900",
+              )}
+            >
+              {retakePct.toFixed(1)}% / 5.0%{" "}
+              <span className="font-normal text-slate-500">
+                ({sim.total_retake_credits} TC)
+              </span>
+            </span>
+          </div>
+          <Progress
+            value={Math.min(100, (retakePct / 5) * 100)}
+            className={cn(
+              "h-1.5 bg-slate-200",
+              sim.exceeds_retake_cap
+                ? "**:data-[slot=progress-indicator]:bg-rose-500"
+                : "**:data-[slot=progress-indicator]:bg-blue-600",
+            )}
+          />
+          {sim.exceeds_retake_cap && goalGpa >= 3.2 && (
+            <p className="text-rose-700">
+              Vượt ngưỡng 5% nên bằng Giỏi/Xuất sắc sẽ bị hạ 1 bậc theo quy chế.
+            </p>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  // Shared helper for regulation warning banner (rendered ONLY when violated)
+  const renderRegulationWarning = (
+    sim: StudentWhatIfSimulation,
+    goalGpa: number,
+  ) => {
+    const showRetakeWarn = sim.exceeds_retake_cap && goalGpa >= 3.2;
+    if (!sim.exceeds_credit_cap && !showRetakeWarn) return null;
+
+    return (
+      <div className="space-y-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
+        {sim.exceeds_credit_cap && (
+          <p className="flex items-start gap-2">
+            <AlertTriangle
+              className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600"
+              aria-hidden="true"
+            />
+            <span>
+              Tải học dự kiến vượt ngưỡng khuyến nghị 20 TC/kỳ — bạn có thể
+              tăng số học kỳ để giảm áp lực.
+            </span>
+          </p>
+        )}
+        {showRetakeWarn && (
+          <p className="flex items-start gap-2 text-rose-800">
+            <AlertTriangle
+              className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600"
+              aria-hidden="true"
+            />
+            <span>
+              Cảnh báo quy chế 5%: Tín chỉ học lại vượt quá 5% tổng tín chỉ
+              toàn khóa — bằng Giỏi/Xuất sắc sẽ bị hạ 1 bậc khi xét tốt nghiệp.
+            </span>
+          </p>
+        )}
+      </div>
+    );
+  };
+
+  const recommendSim = recommendData?.simulation ?? null;
+
+  return (
+    <TooltipProvider>
+      <div className="space-y-5 pb-12">
+        {/* Clean 2-Line Header */}
+        <header className="space-y-1.5">
+          <h1 className="font-heading text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
+            Lộ trình Tốt nghiệp
+          </h1>
+          {isLoadingContext ? (
+            <Skeleton className="h-4 w-72 bg-slate-100" />
+          ) : context && context.is_eligible ? (
+            <p className="text-sm text-slate-600 tabular-nums">
+              CPA hiện tại:{" "}
+              <strong className="font-bold text-slate-900">
+                {context.current_cpa.toFixed(2)}
+              </strong>{" "}
+              · Đã tích lũy{" "}
+              <strong className="font-semibold text-slate-900">
+                {context.total_passed_credits}/{context.curriculum_total_credits}{" "}
+                TC
+              </strong>{" "}
+              · Còn{" "}
+              <strong className="font-semibold text-slate-900">
+                {context.remaining_new_credits} TC
+              </strong>{" "}
+              mới
+            </p>
+          ) : (
+            <p className="text-sm text-slate-600">
+              Lập kế hoạch đạt mục tiêu CPA tích lũy và cân đối khối lượng học
+              tập các kỳ tới.
+            </p>
+          )}
+        </header>
+
+        {/* Loading State */}
+        {isLoadingContext ? (
+          <div className="space-y-5">
+            <Skeleton className="h-9 w-64 rounded-lg bg-slate-100" />
+            <div className="space-y-4">
+              <Skeleton className="h-14 w-full rounded-xl bg-slate-100" />
+              <Skeleton className="h-72 w-full rounded-xl bg-slate-100" />
+            </div>
+          </div>
+        ) : isContextError ? (
+          /* Error State */
+          <Card className="border-rose-200 bg-rose-50/70 shadow-xs">
+            <CardContent className="flex flex-col items-start justify-between gap-4 py-6 sm:flex-row sm:items-center">
+              <div className="flex items-start gap-3">
+                <AlertCircle
+                  className="mt-0.5 h-5 w-5 shrink-0 text-rose-600"
+                  aria-hidden="true"
+                />
+                <div className="space-y-1">
+                  <p className="text-sm font-bold text-rose-950">
+                    Không thể tải dữ liệu lộ trình tốt nghiệp
+                  </p>
+                  <p className="text-xs text-rose-800">
+                    {contextErrorStatus === 503
+                      ? "Dịch vụ phân tích lộ trình tạm thời bận (503). Vui lòng thử lại sau."
+                      : "Đã xảy ra lỗi khi kết nối tới máy chủ. Vui lòng thử tải lại."}
+                  </p>
+                </div>
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void refetchContext()}
+                className="h-9 shrink-0 cursor-pointer gap-1.5 border-rose-200 bg-white text-xs font-semibold text-rose-700 hover:bg-rose-100"
+              >
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Thử lại</span>
+              </Button>
+            </CardContent>
+          </Card>
+        ) : context && !context.is_eligible ? (
+          /* Ineligible Empty State */
+          <Card className="border-slate-200 bg-white shadow-xs">
+            <CardContent className="flex flex-col items-center justify-center py-12 text-center">
+              <div className="flex h-12 w-12 items-center justify-center rounded-full border border-slate-200 bg-slate-50 text-slate-600">
+                <Info className="h-5 w-5" aria-hidden="true" />
+              </div>
+              <h2 className="mt-4 text-base font-bold text-slate-900">
+                Chưa thể khởi tạo lộ trình tốt nghiệp
+              </h2>
+              <p className="mt-1.5 max-w-md text-sm leading-relaxed text-slate-600">
+                {context.ineligible_reason ||
+                  "Tài khoản hiện chưa đủ dữ liệu điểm tích lũy để lập giả lập tốt nghiệp."}
+              </p>
+              <Button
+                onClick={() => navigate("/student/simulation")}
+                className="mt-5 h-9 cursor-pointer gap-1.5 bg-blue-600 px-4 text-xs font-semibold text-white hover:bg-blue-700"
+              >
+                <span>Về Dự báo học kỳ hiện tại</span>
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </Button>
+            </CardContent>
+          </Card>
+        ) : context ? (
+          /* 2-Tab Workflow */
+          <Tabs
+            value={activeTab}
+            onValueChange={(val) => {
+              if (val === "recommend" || val === "sandbox") {
+                setActiveTab(val);
+              }
+            }}
+            className="space-y-5"
+          >
+            <TabsList className="h-9 border border-slate-200 bg-slate-100/80 p-1">
+              <TabsTrigger
+                value="recommend"
+                className="cursor-pointer gap-1.5 px-3.5 text-xs font-semibold data-active:bg-white data-active:text-blue-700"
+              >
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Gợi ý cho tôi</span>
+              </TabsTrigger>
+              <TabsTrigger
+                value="sandbox"
+                className="cursor-pointer gap-1.5 px-3.5 text-xs font-semibold data-active:bg-white data-active:text-blue-700"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Tự thử nghiệm</span>
+              </TabsTrigger>
+            </TabsList>
+
+            {/* ===================================================== */}
+            {/* TAB 1: "Gợi ý cho tôi" (1-col centered max-w-3xl)     */}
+            {/* ===================================================== */}
+            <TabsContent value="recommend">
+              <div className="space-y-4">
+                {/* Natural-Language Target Bar */}
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-5 py-3.5 shadow-xs">
+                  <div className="flex flex-wrap items-center gap-2 text-sm text-slate-700">
+                    <span>Tôi muốn tốt nghiệp loại</span>
+                    <Select
+                      value={String(targetDegreeGpa)}
+                      onValueChange={(val) => {
+                        if (val) setCustomTargetGpa(Number(val));
+                      }}
+                    >
+                      <SelectTrigger
+                        size="sm"
+                        aria-label="Chọn loại bằng tốt nghiệp mong muốn"
+                        className="h-8 w-auto min-w-36 cursor-pointer bg-white text-xs font-bold text-blue-700 tabular-nums"
+                      >
+                        <SelectValue>
+                          {`${targetMeta.fullLabel} (${targetMeta.threshold})`}
+                        </SelectValue>
+                      </SelectTrigger>
+                      <SelectContent align="start">
+                        {DEGREE_TARGETS.map((item) => (
+                          <SelectItem
+                            key={item.value}
+                            value={String(item.value)}
+                            className="text-xs font-medium tabular-nums"
+                          >
+                            {item.fullLabel} ({item.threshold})
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <span>trong</span>
+                    <Select
+                      value={String(remainingSemesters)}
+                      onValueChange={(val) => {
+                        if (val) setCustomSemesters(Number(val));
+                      }}
+                    >
+                      <SelectTrigger
+                        size="sm"
+                        aria-label="Chọn số kỳ còn lại"
+                        className="h-8 w-22 cursor-pointer bg-white text-xs font-bold text-blue-700 tabular-nums"
+                      >
+                        <SelectValue>{`${remainingSemesters} kỳ`}</SelectValue>
+                      </SelectTrigger>
+                      <SelectContent align="start">
+                        {SEMESTER_OPTIONS.map((sem) => (
+                          <SelectItem
+                            key={sem}
+                            value={String(sem)}
+                            className="text-xs font-medium tabular-nums"
+                          >
+                            {sem} kỳ
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <span>tới</span>
+                  </div>
+
+                  {isRecommending && (
+                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-600">
+                      <Loader2
+                        className="h-3.5 w-3.5 animate-spin"
+                        aria-hidden="true"
+                      />
+                      <span>Đang tính phương án...</span>
+                    </span>
+                  )}
+                </div>
+
+                {/* Recommend Error Banner */}
+                {recommendError && (
+                  <div
+                    role="alert"
+                    className="flex flex-col gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800 sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <div className="flex items-center gap-2">
+                      <AlertCircle
+                        className="h-4 w-4 shrink-0 text-rose-600"
+                        aria-hidden="true"
+                      />
+                      <span className="font-medium">{recommendError}</span>
+                    </div>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() =>
+                        void runRecommend(targetDegreeGpa, remainingSemesters)
+                      }
+                      className="h-8 w-fit cursor-pointer gap-1.5 border-rose-200 bg-white text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Thử lại</span>
+                    </Button>
+                  </div>
+                )}
+
+                {/* Main Recommendation Card (Flat hairline divide-y) */}
+                {!recommendData && isRecommending ? (
+                  <Skeleton className="h-80 w-full rounded-xl bg-slate-100" />
+                ) : recommendSim && recommendData ? (
+                  <Card className="border-slate-200 bg-white shadow-xs">
+                    <CardContent className="divide-y divide-slate-100 p-0">
+                      {/* Part 1: 1-Sentence Conclusion + Hero CPA */}
+                      <div className="space-y-3 p-5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Badge
+                              variant="outline"
+                              className={cn(
+                                "px-2.5 py-0.5 text-xs font-semibold",
+                                getFeasibilityMeta(
+                                  recommendSim.feasibility_status,
+                                ).badgeClass,
+                              )}
+                            >
+                              {
+                                getFeasibilityMeta(
+                                  recommendSim.feasibility_status,
+                                ).label
+                              }
+                            </Badge>
+                            <Badge
+                              variant="outline"
+                              className={cn(
+                                "px-2.5 py-0.5 text-xs font-semibold",
+                                getDegreeClassification(
+                                  recommendSim.projected_graduation_cpa,
+                                ).badgeClass,
+                              )}
+                            >
+                              {
+                                getDegreeClassification(
+                                  recommendSim.projected_graduation_cpa,
+                                ).label
+                              }
+                            </Badge>
+                          </div>
+
+                          <div className="flex items-baseline gap-1.5 tabular-nums">
+                            <span className="text-xs font-medium text-slate-500">
+                              CPA tốt nghiệp dự kiến:
+                            </span>
+                            <span className="text-2xl font-extrabold tracking-tight text-slate-900">
+                              {recommendSim.projected_graduation_cpa.toFixed(2)}
+                            </span>
+                            <span className="text-xs font-medium text-slate-500">
+                              / 4.00
+                            </span>
+                          </div>
+                        </div>
+
+                        {recommendSim.feasibility_status ===
+                        "MATHEMATICALLY_IMPOSSIBLE" ? (
+                          <p className="text-sm leading-relaxed text-rose-700 tabular-nums">
+                            CPA tối đa có thể đạt là{" "}
+                            <strong className="font-bold">
+                              {recommendSim.max_achievable_cpa.toFixed(2)}
+                            </strong>
+                            . Bạn có thể chọn hạ mục tiêu hạng bằng hoặc chuyển
+                            sang{" "}
+                            <strong className="font-semibold">
+                              Tự thử nghiệm
+                            </strong>{" "}
+                            để thêm môn cải thiện.
+                          </p>
+                        ) : (
+                          <p className="text-sm leading-relaxed text-slate-700 tabular-nums">
+                            {recommendData.selected_courses.length === 0 ? (
+                              <>
+                                Bạn có thể đạt mục tiêu{" "}
+                                <strong className="font-semibold text-slate-900">
+                                  {targetMeta.fullLabel} ({targetMeta.threshold}
+                                  )
+                                </strong>{" "}
+                                mà không cần học lại, nếu giữ GPA mỗi kỳ từ{" "}
+                                <strong className="font-bold text-blue-700">
+                                  {recommendSim.required_gpa_remaining.toFixed(
+                                    2,
+                                  )}
+                                </strong>{" "}
+                                trở lên.
+                              </>
+                            ) : (
+                              <>
+                                Để đạt mục tiêu{" "}
+                                <strong className="font-semibold text-slate-900">
+                                  {targetMeta.fullLabel} ({targetMeta.threshold}
+                                  )
+                                </strong>
+                                , hệ thống đề xuất cải thiện{" "}
+                                <strong className="font-bold text-slate-900">
+                                  {recommendData.selected_courses.length} môn
+                                </strong>{" "}
+                                và duy trì GPA mỗi kỳ{" "}
+                                <strong className="font-bold text-blue-700">
+                                  {recommendSim.required_gpa_remaining.toFixed(
+                                    2,
+                                  )}
+                                </strong>{" "}
+                                cho các tín chỉ mới.
+                              </>
+                            )}
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Part 2: Strictly 3 Core Metrics (Flat 3-col hairline) */}
+                      <div className="grid grid-cols-1 divide-y divide-slate-100 sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+                        <div className="space-y-1 p-5 tabular-nums">
+                          <p className="text-xs font-medium text-slate-500">
+                            Cần duy trì mỗi kỳ
+                          </p>
+                          <p className="text-xl font-bold text-slate-900">
+                            {recommendSim.required_gpa_remaining.toFixed(2)}{" "}
+                            <span className="text-xs font-medium text-slate-500">
+                              / 4.00
+                            </span>
+                          </p>
+                        </div>
+
+                        <div className="space-y-1 p-5 tabular-nums">
+                          <p className="text-xs font-medium text-slate-500">
+                            Tải học trung bình
+                          </p>
+                          <p
+                            className={cn(
+                              "text-xl font-bold",
+                              recommendSim.exceeds_credit_cap
+                                ? "text-amber-700"
+                                : "text-slate-900",
+                            )}
+                          >
+                            {recommendSim.credits_per_semester.toFixed(1)}{" "}
+                            <span className="text-xs font-semibold">
+                              TC/kỳ
+                            </span>
+                          </p>
+                          <p className="text-xs text-slate-500">
+                            {recommendSim.total_credits_to_take} TC /{" "}
+                            {remainingSemesters} kỳ
+                          </p>
+                        </div>
+
+                        <div className="space-y-1 p-5 tabular-nums">
+                          <p className="text-xs font-medium text-slate-500">
+                            Phương án học lại
+                          </p>
+                          {recommendData.selected_courses.length === 0 ? (
+                            <p className="text-base font-bold text-emerald-700">
+                              Không cần học lại
+                            </p>
+                          ) : (
+                            <p className="text-xl font-bold text-slate-900">
+                              {recommendData.selected_courses.length} môn{" "}
+                              <span className="text-sm font-semibold text-emerald-700">
+                                (+{recommendSim.direct_cpa_delta.toFixed(2)}{" "}
+                                CPA)
+                              </span>
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Part 3: Suggested Courses List + Indirect Benefit */}
+                      <div className="space-y-3 p-5">
+                        <p className="text-xs font-bold tracking-wide text-slate-500 uppercase">
+                          Danh sách môn đề xuất cải thiện
+                        </p>
+
+                        {recommendData.selected_courses.length === 0 ? (
+                          <p className="text-sm text-slate-600">
+                            Bạn không cần học lại môn nào — chỉ cần giữ điểm
+                            trung bình ổn định cho các tín chỉ còn lại.
+                          </p>
+                        ) : (
+                          <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white">
+                            {recommendData.selected_courses.map((course) => (
+                              <div
+                                key={course.course_code}
+                                className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm tabular-nums"
+                              >
+                                <div className="flex min-w-0 items-center gap-2">
+                                  <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs font-bold text-slate-800">
+                                    {course.course_code}
+                                  </span>
+                                  <span className="truncate font-medium text-slate-900">
+                                    {course.course_name || course.course_code}
+                                  </span>
+                                  <span className="shrink-0 text-xs text-slate-500">
+                                    ({course.credits} TC)
+                                  </span>
+                                </div>
+
+                                <div className="flex shrink-0 items-center gap-2 text-xs font-semibold">
+                                  <span className="text-slate-600">
+                                    {gpaToLetterLabel(course.old_gpa4)} (
+                                    {course.old_gpa4.toFixed(1)})
+                                  </span>
+                                  <ArrowRight
+                                    className="h-3.5 w-3.5 text-slate-400"
+                                    aria-hidden="true"
+                                  />
+                                  <span className="rounded bg-blue-50 px-2 py-0.5 text-blue-700">
+                                    {gpaToLetterLabel(course.new_gpa4)} (
+                                    {course.new_gpa4.toFixed(1)})
+                                  </span>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {recommendSim.spillover_cpa_delta > 0 &&
+                          recommendSim.spillover_details.length > 0 && (
+                            <div className="space-y-2 pt-1">
+                              <p className="text-xs text-slate-600 tabular-nums">
+                                Nắm chắc kiến thức các môn này còn giúp hỗ trợ
+                                thêm{" "}
+                                <strong className="font-semibold text-slate-900">
+                                  {recommendSim.spillover_details.length} môn
+                                </strong>{" "}
+                                chưa học (
+                                <strong className="font-semibold text-emerald-700">
+                                  +{recommendSim.spillover_cpa_delta.toFixed(2)}{" "}
+                                  CPA
+                                </strong>
+                                ).
+                              </p>
+
+                              <Collapsible
+                                open={showRecommendSpillover}
+                                onOpenChange={setShowRecommendSpillover}
+                              >
+                                <CollapsibleTrigger
+                                  render={
+                                    <button
+                                      type="button"
+                                      className="inline-flex cursor-pointer items-center gap-1 text-xs font-semibold text-blue-600 hover:text-blue-700"
+                                    />
+                                  }
+                                >
+                                  <span>
+                                    Xem {recommendSim.spillover_details.length}{" "}
+                                    môn được hỗ trợ
+                                  </span>
+                                  {showRecommendSpillover ? (
+                                    <ChevronUp
+                                      className="h-3.5 w-3.5"
+                                      aria-hidden="true"
+                                    />
+                                  ) : (
+                                    <ChevronDown
+                                      className="h-3.5 w-3.5"
+                                      aria-hidden="true"
+                                    />
+                                  )}
+                                </CollapsibleTrigger>
+                                <CollapsibleContent>
+                                  <div className="mt-2 divide-y divide-slate-100 rounded-lg border border-slate-200 bg-slate-50/60">
+                                    {recommendSim.spillover_details.map(
+                                      (item) => (
+                                        <div
+                                          key={item.course_code}
+                                          className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs tabular-nums"
+                                        >
+                                          <div className="min-w-0">
+                                            <p className="truncate font-semibold text-slate-900">
+                                              {item.course_name ||
+                                                item.course_code}
+                                            </p>
+                                            {item.block_name_vi && (
+                                              <p className="text-slate-500">
+                                                {item.block_name_vi}
+                                              </p>
+                                            )}
+                                          </div>
+                                          <span className="shrink-0 font-bold text-emerald-700">
+                                            +{item.gpa_delta.toFixed(2)} GPA
+                                          </span>
+                                        </div>
+                                      ),
+                                    )}
+                                  </div>
+                                </CollapsibleContent>
+                              </Collapsible>
+                            </div>
+                          )}
+
+                        {/* Conditional Regulation Warning (shown ONLY when violated) */}
+                        {renderRegulationWarning(recommendSim, targetDegreeGpa)}
+                      </div>
+
+                      {/* Part 4: Card Footer Actions */}
+                      <div className="space-y-3 p-5">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <Collapsible
+                            open={showRecommendDetails}
+                            onOpenChange={setShowRecommendDetails}
+                          >
+                            <CollapsibleTrigger
+                              render={
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="sm"
+                                  className="h-9 cursor-pointer gap-1.5 px-2.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                                />
+                              }
+                            >
+                              <span>Xem chi tiết năng lực &amp; quy chế</span>
+                              {showRecommendDetails ? (
+                                <ChevronUp
+                                  className="h-3.5 w-3.5"
+                                  aria-hidden="true"
+                                />
+                              ) : (
+                                <ChevronDown
+                                  className="h-3.5 w-3.5"
+                                  aria-hidden="true"
+                                />
+                              )}
+                            </CollapsibleTrigger>
+                          </Collapsible>
+
+                          <Button
+                            type="button"
+                            onClick={handleCustomizeRecommendedPlan}
+                            className="h-9 cursor-pointer gap-1.5 bg-blue-600 px-4 text-xs font-semibold text-white hover:bg-blue-700"
+                          >
+                            <span>Tự chỉnh sửa lộ trình này</span>
+                            <ArrowRight
+                              className="h-3.5 w-3.5"
+                              aria-hidden="true"
+                            />
+                          </Button>
+                        </div>
+
+                        {showRecommendDetails &&
+                          renderCapacityAndRegulationDetails(
+                            recommendSim,
+                            targetDegreeGpa,
+                          )}
+                      </div>
+                    </CardContent>
+                  </Card>
+                ) : null}
+              </div>
+            </TabsContent>
+
+            {/* ===================================================== */}
+            {/* TAB 2: "Tự thử nghiệm" (2-col aligned top)           */}
+            {/* ===================================================== */}
+            <TabsContent value="sandbox" className="space-y-4">
+              {/* Top Control Bar (Full width above 2 cols so Left & Right Card tops align strictly) */}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-xs">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <div
+                    role="group"
+                    aria-label="Mục tiêu hạng tốt nghiệp"
+                    className="inline-flex flex-wrap rounded-lg border border-slate-200 bg-slate-50 p-1"
+                  >
+                    {DEGREE_TARGETS.map((item) => {
+                      const isActive = targetDegreeGpa === item.value;
+                      return (
+                        <button
+                          key={item.value}
+                          type="button"
+                          aria-pressed={isActive}
+                          onClick={() => setCustomTargetGpa(item.value)}
+                          className={cn(
+                            "cursor-pointer rounded-md px-2.5 py-1 text-xs font-semibold transition-colors tabular-nums",
+                            isActive
+                              ? "bg-blue-600 text-white shadow-2xs"
+                              : "text-slate-600 hover:bg-white hover:text-slate-900",
+                          )}
+                        >
+                          {item.shortLabel} {item.threshold}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <Select
+                    value={String(remainingSemesters)}
+                    onValueChange={(val) => {
+                      if (val) setCustomSemesters(Number(val));
+                    }}
+                  >
+                    <SelectTrigger
+                      size="sm"
+                      aria-label="Chọn số học kỳ còn lại"
+                      className="h-8 w-22 cursor-pointer bg-white text-xs font-semibold tabular-nums"
+                    >
+                      <SelectValue>{`${remainingSemesters} kỳ`}</SelectValue>
+                    </SelectTrigger>
+                    <SelectContent align="start">
+                      {SEMESTER_OPTIONS.map((sem) => (
+                        <SelectItem
+                          key={sem}
+                          value={String(sem)}
+                          className="text-xs font-medium tabular-nums"
+                        >
+                          {sem} kỳ
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                {isSandboxDirty && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={handleResetSandbox}
+                    className="h-8 cursor-pointer gap-1.5 px-2.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Đặt lại</span>
+                  </Button>
+                )}
+              </div>
+
+              {/* Sandbox Simulation Error Banner */}
+              {simulationError && (
+                <div
+                  role="alert"
+                  className="flex flex-col gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="flex items-center gap-2">
+                    <AlertCircle
+                      className="h-4 w-4 shrink-0 text-rose-600"
+                      aria-hidden="true"
+                    />
+                    <span className="font-medium">{simulationError}</span>
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() =>
+                      void runSandboxSimulate({
+                        goal: targetDegreeGpa,
+                        semesters: remainingSemesters,
+                        improvements: selectedImprovementsPayload,
+                        expectedGpa: expectedRemainingGpa,
+                        paramKey: sandboxParamKey,
+                      })
+                    }
+                    className="h-8 w-fit cursor-pointer gap-1.5 border-rose-200 bg-white text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Thử lại</span>
+                  </Button>
+                </div>
+              )}
+
+              {/* 2-Column Sandbox Workspace */}
+              <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
+                {/* LEFT COLUMN (~58% = col-span-7) */}
+                <div className="space-y-4 lg:col-span-7">
+                  {/* Block A: Courses to Improve */}
+                  <Card className="border-slate-200 bg-white shadow-xs">
+                    <CardHeader className="border-b border-slate-100 pb-3.5">
+                      <CardTitle className="text-base font-bold text-slate-900">
+                        Môn học cải thiện
+                      </CardTitle>
+                    </CardHeader>
+
+                    <CardContent className="divide-y divide-slate-100 p-0">
+                      {/* Selected Group (Only visible when N > 0) */}
+                      {selectedCoursesList.length > 0 && (
+                        <div>
+                          <div className="bg-blue-50/50 px-4 py-2 text-xs font-bold text-blue-800 tabular-nums">
+                            Đang chọn cải thiện ({selectedCoursesList.length}{" "}
+                            môn)
+                          </div>
+                          <div className="divide-y divide-slate-100">
+                            {selectedCoursesList.map(({ course, newGpa4 }) => {
+                              const oneTapTargets = getOneTapTargetOptions(
+                                course.old_gpa4,
+                              );
+                              const estGain = estimateCourseDirectGain(
+                                course,
+                                newGpa4,
+                              );
+                              return (
+                                <div
+                                  key={course.course_code}
+                                  className="flex flex-col gap-2.5 bg-blue-50/20 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+                                >
+                                  <div className="min-w-0 flex-1 space-y-0.5">
+                                    <div className="flex min-w-0 items-center gap-2">
+                                      <span className="shrink-0 rounded bg-blue-100 px-1.5 py-0.5 font-mono text-xs font-bold text-blue-900">
+                                        {course.course_code}
+                                      </span>
+                                      <span className="truncate text-sm font-semibold text-slate-900">
+                                        {course.course_name ||
+                                          course.course_code}
+                                      </span>
+                                      <span className="shrink-0 text-xs text-slate-500 tabular-nums">
+                                        ({course.credits} TC)
+                                      </span>
+                                    </div>
+                                    <div className="flex items-center gap-2 text-xs tabular-nums">
+                                      <span className="rounded bg-slate-100 px-1.5 py-0.5 font-semibold text-slate-700">
+                                        Cũ:{" "}
+                                        {course.letter_grade ||
+                                          gpaToLetterLabel(
+                                            course.old_gpa4,
+                                          )}{" "}
+                                        ({course.old_gpa4.toFixed(1)})
+                                      </span>
+                                      <span className="font-semibold text-emerald-700">
+                                        +{estGain.toFixed(2)} CPA
+                                      </span>
+                                    </div>
+                                  </div>
+
+                                  <div className="flex shrink-0 items-center gap-1.5 tabular-nums">
+                                    <div
+                                      role="group"
+                                      aria-label={`Chọn điểm đích môn ${course.course_code}`}
+                                      className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5"
+                                    >
+                                      {oneTapTargets.map((m) => {
+                                        const isPicked = newGpa4 === m;
+                                        return (
+                                          <button
+                                            key={m}
+                                            type="button"
+                                            aria-pressed={isPicked}
+                                            onClick={() =>
+                                              handleSetCourseTarget(
+                                                course.course_code,
+                                                m,
+                                              )
+                                            }
+                                            className={cn(
+                                              "cursor-pointer rounded-md px-2 py-1 text-xs font-semibold transition-colors",
+                                              isPicked
+                                                ? "bg-blue-600 text-white"
+                                                : "text-slate-600 hover:bg-slate-100 hover:text-slate-900",
+                                            )}
+                                          >
+                                            {gpaToLetterLabel(m)}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+
+                                    <Button
+                                      type="button"
+                                      variant="ghost"
+                                      size="icon-xs"
+                                      aria-label={`Gỡ môn ${course.course_code}`}
+                                      onClick={() =>
+                                        handleRemoveCourse(course.course_code)
+                                      }
+                                      className="h-7 w-7 cursor-pointer text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                                    >
+                                      <X
+                                        className="h-3.5 w-3.5"
+                                        aria-hidden="true"
+                                      />
+                                    </Button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Top 4-5 Suggested Retakes */}
+                      <div>
+                        <div className="bg-slate-50/70 px-4 py-2 text-xs font-semibold text-slate-600">
+                          Gợi ý nên học lại
+                        </div>
+
+                        {topSuggestedRetakes.length === 0 ? (
+                          <div className="px-4 py-5 text-xs text-slate-500">
+                            {selectedCoursesList.length > 0
+                              ? "Tất cả môn gợi ý đã được chọn vào danh sách phía trên."
+                              : "Không có môn điểm từ C+ trở xuống trong bảng điểm."}
+                          </div>
+                        ) : (
+                          <div className="divide-y divide-slate-100">
+                            {topSuggestedRetakes.map((course) => {
+                              const letter =
+                                course.letter_grade ||
+                                gpaToLetterLabel(course.old_gpa4);
+                              const title =
+                                course.course_name || course.course_code;
+                              return (
+                                <div
+                                  key={course.course_code}
+                                  className="flex items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-slate-50/70"
+                                >
+                                  <div className="min-w-0 flex-1 space-y-0.5">
+                                    <div className="flex min-w-0 items-center gap-2">
+                                      <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs font-bold text-slate-800">
+                                        {course.course_code}
+                                      </span>
+                                      <Tooltip>
+                                        <TooltipTrigger
+                                          render={
+                                            <span className="line-clamp-1 text-sm font-medium text-slate-900" />
+                                          }
+                                        >
+                                          {title}
+                                        </TooltipTrigger>
+                                        <TooltipContent>{title}</TooltipContent>
+                                      </Tooltip>
+                                    </div>
+                                    <p className="truncate text-xs text-slate-500 tabular-nums">
+                                      {course.credits} TC
+                                      {course.block_name_vi
+                                        ? ` · ${course.block_name_vi}`
+                                        : ""}
+                                    </p>
+                                  </div>
+
+                                  <div className="flex shrink-0 items-center gap-2 tabular-nums">
+                                    <span className="rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-700">
+                                      {letter} ({course.old_gpa4.toFixed(1)})
+                                    </span>
+                                    <Button
+                                      type="button"
+                                      variant="outline"
+                                      size="sm"
+                                      onClick={() => handleAddCourse(course)}
+                                      className="h-7 cursor-pointer gap-1 border-blue-200 bg-white px-2.5 text-xs font-semibold text-blue-700 hover:bg-blue-50"
+                                    >
+                                      <Plus
+                                        className="h-3.5 w-3.5"
+                                        aria-hidden="true"
+                                      />
+                                      <span>Cải thiện</span>
+                                    </Button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Expandable Drawer for Remaining Courses in Transcript */}
+                      {moreUnselectedCourses.length > 0 && (
+                        <Collapsible
+                          open={showMoreCourses}
+                          onOpenChange={setShowMoreCourses}
+                        >
+                          <CollapsibleTrigger
+                            render={
+                              <button
+                                type="button"
+                                className="flex w-full cursor-pointer items-center justify-between px-4 py-3 text-left text-xs font-semibold text-blue-600 transition-colors hover:bg-slate-50"
+                              />
+                            }
+                          >
+                            <span>
+                              + Tìm thêm môn khác trong bảng điểm (
+                              {moreUnselectedCourses.length} môn)
+                            </span>
+                            {showMoreCourses ? (
+                              <ChevronUp
+                                className="h-4 w-4 text-slate-500"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <ChevronDown
+                                className="h-4 w-4 text-slate-500"
+                                aria-hidden="true"
+                              />
+                            )}
+                          </CollapsibleTrigger>
+                          <CollapsibleContent>
+                            <div className="space-y-3 border-t border-slate-100 bg-slate-50/40 p-4">
+                              <div className="relative">
+                                <Search
+                                  className="pointer-events-none absolute top-2.5 left-2.5 h-3.5 w-3.5 text-slate-400"
+                                  aria-hidden="true"
+                                />
+                                <Input
+                                  placeholder="Tìm theo mã hoặc tên môn..."
+                                  value={courseSearch}
+                                  onChange={(e) =>
+                                    setCourseSearch(e.target.value)
+                                  }
+                                  className="h-8 bg-white pl-8 text-xs"
+                                />
+                              </div>
+
+                              {filteredMoreCourses.length === 0 ? (
+                                <p className="py-3 text-center text-xs text-slate-500">
+                                  Không tìm thấy môn học phù hợp.
+                                </p>
+                              ) : (
+                                <div className="max-h-72 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200 bg-white">
+                                  {filteredMoreCourses.map((course) => {
+                                    const letter =
+                                      course.letter_grade ||
+                                      gpaToLetterLabel(course.old_gpa4);
+                                    const title =
+                                      course.course_name || course.course_code;
+                                    return (
+                                      <div
+                                        key={course.course_code}
+                                        className="flex items-center justify-between gap-3 px-3.5 py-2.5 transition-colors hover:bg-slate-50"
+                                      >
+                                        <div className="min-w-0 flex-1 space-y-0.5">
+                                          <div className="flex min-w-0 items-center gap-2">
+                                            <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs font-bold text-slate-800">
+                                              {course.course_code}
+                                            </span>
+                                            <span className="line-clamp-1 text-xs font-semibold text-slate-900">
+                                              {title}
+                                            </span>
+                                          </div>
+                                          <p className="truncate text-xs text-slate-500 tabular-nums">
+                                            {course.credits} TC
+                                            {course.block_name_vi
+                                              ? ` · ${course.block_name_vi}`
+                                              : ""}
+                                          </p>
+                                        </div>
+
+                                        <div className="flex shrink-0 items-center gap-2 tabular-nums">
+                                          <span className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs font-semibold text-slate-700">
+                                            {letter} ({course.old_gpa4.toFixed(1)})
+                                          </span>
+                                          <Button
+                                            type="button"
+                                            variant="outline"
+                                            size="sm"
+                                            onClick={() =>
+                                              handleAddCourse(course)
+                                            }
+                                            className="h-7 cursor-pointer gap-1 border-blue-200 bg-white px-2 text-xs font-semibold text-blue-700 hover:bg-blue-50"
+                                          >
+                                            <Plus
+                                              className="h-3.5 w-3.5"
+                                              aria-hidden="true"
+                                            />
+                                            <span>Cải thiện</span>
+                                          </Button>
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          </CollapsibleContent>
+                        </Collapsible>
+                      )}
+                    </CardContent>
+                  </Card>
+
+                  {/* Block B: Remaining Semesters Performance (3 Quick Pills + Optional Slider) */}
+                  <Card className="border-slate-200 bg-white shadow-xs">
+                    <CardHeader className="border-b border-slate-100 pb-3.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <CardTitle className="text-base font-bold text-slate-900">
+                          Phong độ các kỳ còn lại
+                        </CardTitle>
+                        <span className="text-sm font-bold text-slate-900 tabular-nums">
+                          {expectedRemainingGpa !== null
+                            ? `${expectedRemainingGpa.toFixed(2)} / 4.00`
+                            : baselineBand
+                              ? `Theo dự báo (~${baselineBand.mid.toFixed(2)})`
+                              : "Mức AI dự báo"}
+                        </span>
+                      </div>
+                    </CardHeader>
+                    <CardContent className="space-y-4 pt-4">
+                      <div
+                        role="group"
+                        aria-label="Chọn mức GPA dự kiến các kỳ còn lại"
+                        className="flex flex-wrap gap-2"
+                      >
+                        <Button
+                          type="button"
+                          variant={
+                            effortPreset === "ai" ? "default" : "outline"
+                          }
+                          size="sm"
+                          onClick={() => {
+                            setEffortPreset("ai");
+                            setCustomEffortGpa(null);
+                          }}
+                          className={cn(
+                            "h-8 cursor-pointer text-xs font-semibold",
+                            effortPreset === "ai"
+                              ? "bg-blue-600 text-white hover:bg-blue-700"
+                              : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50",
+                          )}
+                        >
+                          Mức AI dự báo
+                        </Button>
+
+                        <Button
+                          type="button"
+                          variant={
+                            effortPreset === "boost" ? "default" : "outline"
+                          }
+                          size="sm"
+                          onClick={() => setEffortPreset("boost")}
+                          className={cn(
+                            "h-8 cursor-pointer text-xs font-semibold tabular-nums",
+                            effortPreset === "boost"
+                              ? "bg-blue-600 text-white hover:bg-blue-700"
+                              : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50",
+                          )}
+                        >
+                          Cố gắng hơn (+0.3 → {boostGpaValue.toFixed(2)})
+                        </Button>
+
+                        <Button
+                          type="button"
+                          variant={
+                            effortPreset === "custom" ? "default" : "outline"
+                          }
+                          size="sm"
+                          onClick={() => {
+                            setEffortPreset("custom");
+                            if (customEffortGpa === null) {
+                              setCustomEffortGpa(baselineBand?.mid ?? 2.8);
+                            }
+                          }}
+                          className={cn(
+                            "h-8 cursor-pointer text-xs font-semibold",
+                            effortPreset === "custom"
+                              ? "bg-blue-600 text-white hover:bg-blue-700"
+                              : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50",
+                          )}
+                        >
+                          Tự chỉnh...
+                        </Button>
+                      </div>
+
+                      {effortPreset === "custom" && (
+                        <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50/50 p-3.5">
+                          <Slider
+                            aria-label="Tự chỉnh GPA mỗi kỳ còn lại"
+                            min={1.5}
+                            max={4.0}
+                            step={0.05}
+                            value={[
+                              customEffortGpa ?? baselineBand?.mid ?? 2.8,
+                            ]}
+                            onValueChange={(val) => {
+                              const raw = Array.isArray(val) ? val[0] : val;
+                              if (typeof raw === "number" && Number.isFinite(raw)) {
+                                setCustomEffortGpa(Number(raw.toFixed(2)));
+                              }
+                            }}
+                            className="cursor-pointer"
+                          />
+                          <div className="flex items-center justify-between text-xs text-slate-500 tabular-nums">
+                            <span>1.50</span>
+                            {baselineBand && (
+                              <span className="font-medium text-emerald-700">
+                                Mức dự báo gốc: {baselineBand.mid.toFixed(2)}
+                              </span>
+                            )}
+                            <span>4.00</span>
+                          </div>
+                        </div>
+                      )}
+                    </CardContent>
+                  </Card>
+                </div>
+
+                {/* RIGHT STICKY COLUMN (~42% = col-span-5) */}
+                <div className="space-y-4 lg:sticky lg:top-6 lg:col-span-5">
+                  <Card className="border-slate-200 bg-white shadow-xs">
+                    <CardHeader className="border-b border-slate-100 pb-3.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <CardTitle className="text-base font-bold text-slate-900">
+                          Kết quả mô phỏng
+                        </CardTitle>
+                        {isSimulating && (
+                          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-600">
+                            <Loader2
+                              className="h-3.5 w-3.5 animate-spin"
+                              aria-hidden="true"
+                            />
+                            <span>Đang tính...</span>
+                          </span>
+                        )}
+                      </div>
+                    </CardHeader>
+
+                    {activeSandboxSim ? (
+                      <CardContent className="divide-y divide-slate-100 p-0">
+                        {/* 1. Core CPA + Rank & Feasibility Badges */}
+                        <div className="space-y-3 p-5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <Badge
+                              variant="outline"
+                              className={cn(
+                                "px-2 py-0.5 text-xs font-semibold",
+                                getFeasibilityMeta(
+                                  activeSandboxSim.feasibility_status,
+                                ).badgeClass,
+                              )}
+                            >
+                              {
+                                getFeasibilityMeta(
+                                  activeSandboxSim.feasibility_status,
+                                ).label
+                              }
+                            </Badge>
+                            <Badge
+                              variant="outline"
+                              className={cn(
+                                "px-2 py-0.5 text-xs font-semibold",
+                                getDegreeClassification(
+                                  activeSandboxSim.projected_graduation_cpa,
+                                ).badgeClass,
+                              )}
+                            >
+                              {
+                                getDegreeClassification(
+                                  activeSandboxSim.projected_graduation_cpa,
+                                ).label
+                              }
+                            </Badge>
+                          </div>
+
+                          <div className="flex items-baseline gap-2 tabular-nums">
+                            <span className="text-3xl font-extrabold tracking-tight text-slate-900">
+                              {activeSandboxSim.projected_graduation_cpa.toFixed(
+                                2,
+                              )}
+                            </span>
+                            <span className="text-sm font-medium text-slate-500">
+                              / 4.00 CPA tốt nghiệp
+                            </span>
+                            {activeSandboxSim.delta_cpa !== 0 && (
+                              <span
+                                className={cn(
+                                  "ml-auto text-xs font-bold",
+                                  activeSandboxSim.delta_cpa > 0
+                                    ? "text-emerald-700"
+                                    : "text-rose-700",
+                                )}
+                              >
+                                {activeSandboxSim.delta_cpa > 0 ? "+" : ""}
+                                {activeSandboxSim.delta_cpa.toFixed(2)}
+                              </span>
+                            )}
+                          </div>
+
+                          {activeSandboxSim.feasibility_status ===
+                            "MATHEMATICALLY_IMPOSSIBLE" && (
+                            <p className="text-xs leading-relaxed text-rose-700 tabular-nums">
+                              CPA tối đa có thể đạt là{" "}
+                              <strong className="font-bold">
+                                {activeSandboxSim.max_achievable_cpa.toFixed(2)}
+                              </strong>
+                              . Hãy chọn thêm môn học cải thiện hoặc hạ mục tiêu
+                              hạng bằng.
+                            </p>
+                          )}
+                        </div>
+
+                        {/* 2. 3 Core Metrics */}
+                        <div className="space-y-3 p-5 text-xs tabular-nums">
+                          <div className="grid grid-cols-2 gap-3">
+                            <div>
+                              <p className="text-slate-500">
+                                GPA mỗi kỳ cần đạt
+                              </p>
+                              <p className="mt-0.5 text-lg font-bold text-slate-900">
+                                {activeSandboxSim.required_gpa_remaining.toFixed(
+                                  2,
+                                )}{" "}
+                                <span className="text-xs font-medium text-slate-500">
+                                  / 4.00
+                                </span>
+                              </p>
+                            </div>
+                            <div>
+                              <p className="text-slate-500">Tải trung bình</p>
+                              <p
+                                className={cn(
+                                  "mt-0.5 text-lg font-bold",
+                                  activeSandboxSim.exceeds_credit_cap
+                                    ? "text-amber-700"
+                                    : "text-slate-900",
+                                )}
+                              >
+                                {activeSandboxSim.credits_per_semester.toFixed(
+                                  1,
+                                )}{" "}
+                                <span className="text-xs font-semibold">
+                                  TC/kỳ
+                                </span>
+                              </p>
+                            </div>
+                          </div>
+
+                          <p className="border-t border-slate-100 pt-2.5 text-slate-600">
+                            Tác động học lại:{" "}
+                            <strong className="font-semibold text-emerald-700">
+                              Trực tiếp +
+                              {activeSandboxSim.direct_cpa_delta.toFixed(2)}
+                            </strong>{" "}
+                            ·{" "}
+                            <strong className="font-semibold text-slate-800">
+                              Hỗ trợ{" "}
+                              {activeSandboxSim.spillover_details.length} môn
+                              chưa học +
+                              {activeSandboxSim.spillover_cpa_delta.toFixed(2)}
+                            </strong>
+                          </p>
+                        </div>
+
+                        {/* 3. Regulation Warning (if any) + Collapsible Details */}
+                        <div className="space-y-3 p-5">
+                          {renderRegulationWarning(
+                            activeSandboxSim,
+                            targetDegreeGpa,
+                          )}
+
+                          <Collapsible
+                            open={showSandboxDetails}
+                            onOpenChange={setShowSandboxDetails}
+                          >
+                            <CollapsibleTrigger
+                              render={
+                                <button
+                                  type="button"
+                                  className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-blue-600 hover:text-blue-700"
+                                />
+                              }
+                            >
+                              <span>Chi tiết năng lực &amp; môn hỗ trợ</span>
+                              {showSandboxDetails ? (
+                                <ChevronUp
+                                  className="h-3.5 w-3.5"
+                                  aria-hidden="true"
+                                />
+                              ) : (
+                                <ChevronDown
+                                  className="h-3.5 w-3.5"
+                                  aria-hidden="true"
+                                />
+                              )}
+                            </CollapsibleTrigger>
+
+                            <CollapsibleContent className="mt-3 space-y-3">
+                              {renderCapacityAndRegulationDetails(
+                                activeSandboxSim,
+                                targetDegreeGpa,
+                              )}
+
+                              {activeSandboxSim.spillover_details.length > 0 && (
+                                <div className="space-y-1.5">
+                                  <p className="text-xs font-semibold text-slate-700 tabular-nums">
+                                    Môn chưa học được hỗ trợ (
+                                    {activeSandboxSim.spillover_details.length})
+                                  </p>
+                                  <div className="divide-y divide-slate-100 rounded-lg border border-slate-200 bg-white">
+                                    {activeSandboxSim.spillover_details.map(
+                                      (item) => (
+                                        <div
+                                          key={item.course_code}
+                                          className="space-y-0.5 px-3 py-2 text-xs tabular-nums"
+                                        >
+                                          <div className="flex items-center justify-between gap-2">
+                                            <span className="font-semibold text-slate-900">
+                                              {item.course_name ||
+                                                item.course_code}
+                                            </span>
+                                            <span className="shrink-0 font-bold text-emerald-700">
+                                              +{item.gpa_delta.toFixed(2)} GPA
+                                            </span>
+                                          </div>
+                                          <p className="text-slate-500">
+                                            {item.block_name_vi ||
+                                              "Khối kiến thức"}
+                                            {item.source_course_names.length > 0
+                                              ? ` · Từ: ${item.source_course_names.join(", ")}`
+                                              : ""}
+                                          </p>
+                                        </div>
+                                      ),
+                                    )}
+                                  </div>
+                                </div>
+                              )}
+                            </CollapsibleContent>
+                          </Collapsible>
+                        </div>
+
+                        {/* 4. Save Scenario A Button */}
+                        <div className="p-4">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            onClick={handleSaveScenarioA}
+                            className="h-9 w-full cursor-pointer gap-1.5 border-slate-200 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                          >
+                            <BookmarkCheck
+                              className="h-4 w-4 text-blue-600"
+                              aria-hidden="true"
+                            />
+                            <span>
+                              {savedScenarioA
+                                ? "Cập nhật Kịch bản A để so sánh"
+                                : "Lưu kịch bản để so sánh"}
+                            </span>
+                          </Button>
+                        </div>
+                      </CardContent>
+                    ) : null}
+                  </Card>
+
+                  {/* Scenario A vs Current Comparison Table (Shown ONLY when savedScenarioA exists) */}
+                  {savedScenarioA && activeSandboxSim && (
+                    <Card className="border-slate-200 bg-white shadow-xs">
+                      <CardHeader className="border-b border-slate-100 pb-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <CardTitle className="text-sm font-bold text-slate-900">
+                            So sánh Kịch bản A vs Hiện tại
+                          </CardTitle>
+                          <div className="flex items-center gap-1.5">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              onClick={handleRestoreScenarioA}
+                              className="h-7 cursor-pointer text-xs font-semibold"
+                            >
+                              Khôi phục A
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-xs"
+                              aria-label="Đóng bảng so sánh"
+                              onClick={() => setSavedScenarioA(null)}
+                              className="h-7 w-7 cursor-pointer text-slate-500 hover:text-slate-900"
+                            >
+                              <X className="h-3.5 w-3.5" aria-hidden="true" />
+                            </Button>
+                          </div>
+                        </div>
+                      </CardHeader>
+                      <CardContent className="p-0">
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left text-xs tabular-nums">
+                            <thead className="border-b border-slate-100 bg-slate-50/70 font-semibold text-slate-600">
+                              <tr>
+                                <th className="px-4 py-2.5">Chỉ số</th>
+                                <th className="px-3 py-2.5 text-right">
+                                  Kịch bản A
+                                </th>
+                                <th className="px-4 py-2.5 text-right text-blue-700">
+                                  Hiện tại
+                                </th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              <tr>
+                                <td className="px-4 py-2.5 text-slate-600">
+                                  Môn cải thiện &amp; Số kỳ
+                                </td>
+                                <td className="px-3 py-2.5 text-right font-medium text-slate-800">
+                                  {
+                                    Object.keys(
+                                      savedScenarioA.selectedImprovements,
+                                    ).length
+                                  }{" "}
+                                  môn · {savedScenarioA.remainingSemesters} kỳ
+                                </td>
+                                <td className="px-4 py-2.5 text-right font-semibold text-slate-900">
+                                  {selectedCoursesList.length} môn ·{" "}
+                                  {remainingSemesters} kỳ
+                                </td>
+                              </tr>
+                              <tr>
+                                <td className="px-4 py-2.5 text-slate-600">
+                                  CPA tốt nghiệp
+                                </td>
+                                <td className="px-3 py-2.5 text-right font-semibold text-slate-800">
+                                  {savedScenarioA.simulation.projected_graduation_cpa.toFixed(
+                                    2,
+                                  )}
+                                </td>
+                                <td className="px-4 py-2.5 text-right font-bold text-blue-700">
+                                  {activeSandboxSim.projected_graduation_cpa.toFixed(
+                                    2,
+                                  )}
+                                </td>
+                              </tr>
+                              <tr>
+                                <td className="px-4 py-2.5 text-slate-600">
+                                  GPA cần phần còn lại
+                                </td>
+                                <td className="px-3 py-2.5 text-right font-medium text-slate-800">
+                                  {savedScenarioA.simulation.required_gpa_remaining.toFixed(
+                                    2,
+                                  )}
+                                </td>
+                                <td className="px-4 py-2.5 text-right font-semibold text-slate-900">
+                                  {activeSandboxSim.required_gpa_remaining.toFixed(
+                                    2,
+                                  )}
+                                </td>
+                              </tr>
+                              <tr>
+                                <td className="px-4 py-2.5 text-slate-600">
+                                  Mật độ TC/kỳ
+                                </td>
+                                <td className="px-3 py-2.5 text-right font-medium text-slate-800">
+                                  {savedScenarioA.simulation.credits_per_semester.toFixed(
+                                    1,
+                                  )}{" "}
+                                  TC
+                                </td>
+                                <td className="px-4 py-2.5 text-right font-semibold text-slate-900">
+                                  {activeSandboxSim.credits_per_semester.toFixed(
+                                    1,
+                                  )}{" "}
+                                  TC
+                                </td>
+                              </tr>
+                              <tr>
+                                <td className="px-4 py-2.5 text-slate-600">
+                                  Quy chế học lại 5%
+                                </td>
+                                <td className="px-3 py-2.5 text-right font-medium">
+                                  <span
+                                    className={cn(
+                                      savedScenarioA.simulation
+                                        .exceeds_retake_cap
+                                        ? "text-rose-700"
+                                        : "text-emerald-700",
+                                    )}
+                                  >
+                                    {(
+                                      savedScenarioA.simulation.retake_ratio *
+                                      100
+                                    ).toFixed(1)}
+                                    %{" "}
+                                    {savedScenarioA.simulation
+                                      .exceeds_retake_cap
+                                      ? "(Vượt)"
+                                      : "(Đạt)"}
+                                  </span>
+                                </td>
+                                <td className="px-4 py-2.5 text-right font-semibold">
+                                  <span
+                                    className={cn(
+                                      activeSandboxSim.exceeds_retake_cap
+                                        ? "text-rose-700"
+                                        : "text-emerald-700",
+                                    )}
+                                  >
+                                    {(
+                                      activeSandboxSim.retake_ratio * 100
+                                    ).toFixed(1)}
+                                    %{" "}
+                                    {activeSandboxSim.exceeds_retake_cap
+                                      ? "(Vượt)"
+                                      : "(Đạt)"}
+                                  </span>
+                                </td>
+                              </tr>
+                            </tbody>
+                          </table>
+                        </div>
+                      </CardContent>
+                    </Card>
+                  )}
+                </div>
+              </div>
+            </TabsContent>
+          </Tabs>
+        ) : null}
+      </div>
+    </TooltipProvider>
   );
 };

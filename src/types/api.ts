@@ -620,4 +620,136 @@ export interface CourseAdviseAIResponse {
   cached_at: string | null
 }
 
+// ==========================================
+// Graduation Trajectory What-If Types
+// ==========================================
+export type WhatIfFeasibilityStatus =
+  | "HIGHLY_FEASIBLE"
+  | "EFFORT_REQUIRED"
+  | "HIGH_RISK"
+  | "MATHEMATICALLY_IMPOSSIBLE"
+  | string
+
+export interface WhatIfCourseImprovementPayload {
+  course_code: string
+  new_gpa4: number
+}
+
+export interface StudentWhatIfSimulatePayload {
+  student_id: string
+  target_degree_gpa: number
+  remaining_semesters: number
+  course_improvements: WhatIfCourseImprovementPayload[]
+  expected_remaining_gpa?: number | null
+}
+
+export interface StudentWhatIfRecommendPayload {
+  student_id: string
+  target_degree_gpa: number
+  remaining_semesters: number
+  desired_max_remaining_gpa?: number | null
+  assumed_retake_target_gpa4?: number
+  include_all_completed?: boolean
+}
+
+export interface WhatIfCompletedCourseItem {
+  course_code: string
+  course_name: string | null
+  credits: number
+  old_gpa4: number
+  letter_grade: string | null
+  block_id: string | null
+  block_name_vi: string | null
+  recommended_semester: number | null
+  is_improvable: boolean
+  max_direct_cpa_gain: number
+}
+
+export interface SpilloverDetail {
+  course_code: string
+  course_name: string | null
+  credits: number
+  block_id: string | null
+  block_name_vi: string | null
+  recommended_semester: number | null
+  trigger_type: string
+  source_courses: string[]
+  source_course_names: string[]
+  weight_used: number
+  baseline_gpa4: number
+  gpa_delta: number
+  projected_course_gpa: number
+}
+
+export interface WhatIfPredictedTermGpaBand {
+  q10?: number | null
+  q50?: number | null
+  q90?: number | null
+  [key: string]: unknown
+}
+
+export interface WhatIfMlAssessment {
+  predicted_term_gpa_4?: WhatIfPredictedTermGpaBand | null
+  [key: string]: unknown
+}
+
+export interface StudentWhatIfSimulation {
+  student_id: string
+  inference_time_ms: number
+  current_cpa: number
+  cpa_after_retake: number
+  delta_cpa: number
+  direct_cpa_delta: number
+  spillover_cpa_delta: number
+  projected_graduation_cpa: number
+  max_achievable_cpa: number
+  remaining_new_credits: number
+  improve_credits: number
+  total_credits_to_take: number
+  credits_per_semester: number
+  required_gpa_remaining: number
+  feasibility_status: WhatIfFeasibilityStatus
+  total_retake_credits: number
+  retake_ratio: number
+  exceeds_credit_cap: boolean
+  exceeds_retake_cap: boolean
+  spillover_details: SpilloverDetail[]
+  ml_assessment: WhatIfMlAssessment | null
+}
+
+export interface StudentWhatIfContext {
+  student_id: string
+  is_eligible: boolean
+  ineligible_reason: string | null
+  current_cpa: number
+  accumulated_graded_credits: number
+  total_passed_credits: number
+  curriculum_total_credits: number
+  remaining_new_credits: number
+  past_retake_credits: number
+  is_graduated: boolean
+  estimated_remaining_semesters: number
+  completed_courses: WhatIfCompletedCourseItem[]
+  uncompleted_courses_count: number
+  baseline_simulation: StudentWhatIfSimulation | null
+}
+
+export interface RecommendedWhatIfCourseItem {
+  course_code: string
+  course_name: string | null
+  credits: number
+  old_gpa4: number
+  new_gpa4: number
+  block_id: string | null
+  block_name_vi: string | null
+}
+
+export interface StudentWhatIfRecommend {
+  student_id: string
+  inference_time_ms: number
+  desired_max_remaining_gpa: number
+  selected_courses: RecommendedWhatIfCourseItem[]
+  simulation: StudentWhatIfSimulation
+}
+
 

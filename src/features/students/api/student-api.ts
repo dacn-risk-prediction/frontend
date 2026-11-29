@@ -18,6 +18,11 @@ import type {
   StudentCurrentCourseItem,
   StudentDetail,
   StudentPredictionResponse,
+  StudentWhatIfContext,
+  StudentWhatIfRecommend,
+  StudentWhatIfRecommendPayload,
+  StudentWhatIfSimulatePayload,
+  StudentWhatIfSimulation,
   TargetGoal,
   User,
   UserUpdatePayload,
@@ -83,6 +88,9 @@ export const COURSE_COUNTERFACTUAL_QUERY_KEY = (
 
 export const STUDENT_COURSE_ASSESSMENT_QUERY_KEY = (courseCode?: string) =>
   ["courses", courseCode, "assessment"] as const
+
+export const STUDENT_WHAT_IF_CONTEXT_QUERY_KEY = (studentId?: string) =>
+  ["predictions", "students", studentId, "what-if", "context"] as const
 
 export const getStudentSummary = async (
   studentId: string
@@ -444,6 +452,61 @@ export const useAdviseCourseWithAI = () => {
   return useMutation({
     mutationFn: (payload: CourseAdviseAIRequest) => adviseCourseWithAI(payload),
   })
+}
+
+/**
+ * Fetch initial context & eligibility for Graduation Trajectory What-If
+ * GET /api/v1/predictions/students/{student_id}/what-if/context
+ */
+export const getStudentWhatIfContext = async (
+  studentId: string
+): Promise<StudentWhatIfContext> => {
+  const response = await apiClient.get<StudentWhatIfContext>(
+    `/predictions/students/${encodeURIComponent(studentId)}/what-if/context`
+  )
+  return response.data
+}
+
+export const useStudentWhatIfContext = (studentId?: string) => {
+  return useQuery({
+    queryKey: STUDENT_WHAT_IF_CONTEXT_QUERY_KEY(studentId),
+    queryFn: () => getStudentWhatIfContext(studentId!),
+    enabled: Boolean(studentId),
+    staleTime: 2 * 60 * 1000,
+    retry: false,
+  })
+}
+
+/**
+ * Simulate real-time Graduation Trajectory What-If with AbortSignal support
+ * POST /api/v1/predictions/student/what-if
+ */
+export const simulateStudentWhatIf = async (
+  payload: StudentWhatIfSimulatePayload,
+  signal?: AbortSignal
+): Promise<StudentWhatIfSimulation> => {
+  const response = await apiClient.post<StudentWhatIfSimulation>(
+    "/predictions/student/what-if",
+    payload,
+    { signal }
+  )
+  return response.data
+}
+
+/**
+ * Recommend optimal graduation retake plan (goal-seeking)
+ * POST /api/v1/predictions/student/what-if/recommend
+ */
+export const recommendStudentWhatIf = async (
+  payload: StudentWhatIfRecommendPayload,
+  signal?: AbortSignal
+): Promise<StudentWhatIfRecommend> => {
+  const response = await apiClient.post<StudentWhatIfRecommend>(
+    "/predictions/student/what-if/recommend",
+    payload,
+    { signal }
+  )
+  return response.data
 }
 
 /**
