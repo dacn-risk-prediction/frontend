@@ -6,7 +6,11 @@ import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAuthUser } from "@/features/auth";
-import { formatFeatureName } from "@/lib/shap-features";
+import {
+  filterAndSortShapFactors,
+  formatFeatureName,
+  sanitizeShapDescription,
+} from "@/lib/shap-features";
 import { extractApiError, getInitials } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type {
@@ -197,9 +201,11 @@ export const LecturerInterventionsPage = () => {
               ? "WARNING"
               : "SAFE";
 
-        const topFactor = pred.top_shap_factors?.[0];
+        const topFactor = filterAndSortShapFactors(pred.top_shap_factors, {
+          prioritizeRisk: riskLevel !== "SAFE",
+        })[0];
         const riskReason = topFactor
-          ? `${formatFeatureName(topFactor.feature).label}: ${topFactor.description}`
+          ? `${formatFeatureName(topFactor.feature).label}: ${sanitizeShapDescription(topFactor.description, topFactor.feature)}`
           : riskLevel === "CRITICAL"
             ? "Mô hình AI cảnh báo xác suất rớt môn cao, cần can thiệp sớm."
             : riskLevel === "WARNING"
@@ -1180,7 +1186,7 @@ export const LecturerInterventionsPage = () => {
                   <p className="text-xs text-slate-600 border-t border-slate-200/70 pt-2">
                     <span className="font-semibold text-slate-800">
                       {selectedStudent.isAiPrediction
-                        ? "Yếu tố SHAP nổi bật: "
+                        ? "Yếu tố nổi bật: "
                         : "Nhận định: "}
                     </span>
                     {selectedStudent.riskReason}

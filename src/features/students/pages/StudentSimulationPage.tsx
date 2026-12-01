@@ -27,7 +27,12 @@ import {
 import { useAuthUser } from "@/features/auth";
 import { formatSemesterLabel, useActiveSemester } from "@/hooks/use-active-semester";
 import { score10ToLetter } from "@/lib/grade-scale";
-import { formatFeatureName, sanitizeShapDescription } from "@/lib/shap-features";
+import {
+  extractFactorEvidence,
+  filterAndSortShapFactors,
+  resolveFactorTitle,
+  sanitizeShapDescription,
+} from "@/lib/shap-features";
 import { cn } from "@/lib/utils";
 import type {
   CourseCounterfactualResponse,
@@ -152,41 +157,6 @@ function calculateFinalExamTargets(
     hasRecordedMarks: processScore !== null,
     estimatedProcessScore: Number(baselineProcess.toFixed(1)),
   };
-}
-
-/**
- * Extract an actual score pill (e.g. "9.8/10") for a SHAP factor when available
- */
-function extractFactorScorePill(
-  rawFeature: string,
-  currentMarks?: CoursePredictionResponse["current_marks"],
-  description?: string,
-): string | null {
-  const f = rawFeature.toLowerCase();
-  if (currentMarks) {
-    const key = f.includes("giua_ky") || f.includes("midterm")
-      ? "giua_ky"
-      : f.includes("btl") || f.includes("assignment")
-        ? "btl"
-        : f.includes("lab") || f.includes("thuc_hanh")
-          ? "lab"
-          : f.includes("quiz") || f.includes("chuyen_can")
-            ? "quiz"
-            : null;
-    if (key && currentMarks[key] !== null && currentMarks[key] !== undefined) {
-      return `${Number(currentMarks[key]).toFixed(1)}/10`;
-    }
-  }
-  if (description) {
-    const match = description.match(/(\d+(?:[.,]\d+)?)\s*\/\s*10/);
-    if (match) {
-      const parsed = Number(match[1].replace(",", "."));
-      if (!Number.isNaN(parsed)) {
-        return `${parsed.toFixed(1)}/10`;
-      }
-    }
-  }
-  return null;
 }
 
 export const StudentSimulationPage = () => {
@@ -1238,24 +1208,20 @@ export const StudentSimulationPage = () => {
                     ) : activePrediction?.top_shap_factors &&
                       activePrediction.top_shap_factors.length > 0 ? (
                       (() => {
-                        const factors = activePrediction.top_shap_factors;
+                        const factors = filterAndSortShapFactors(
+                          activePrediction.top_shap_factors,
+                        );
                         const totalAbsShap =
                           factors.reduce(
                             (sum, f) => sum + Math.abs(f.shap_value),
                             0,
                           ) || 1;
-                        const safeFactors = factors
-                          .filter((f) => f.impact === "DECREASE_RISK")
-                          .sort(
-                            (a, b) =>
-                              Math.abs(b.shap_value) - Math.abs(a.shap_value),
-                          );
-                        const riskFactors = factors
-                          .filter((f) => f.impact !== "DECREASE_RISK")
-                          .sort(
-                            (a, b) =>
-                              Math.abs(b.shap_value) - Math.abs(a.shap_value),
-                          );
+                        const safeFactors = factors.filter(
+                          (f) => f.impact === "DECREASE_RISK",
+                        );
+                        const riskFactors = factors.filter(
+                          (f) => f.impact !== "DECREASE_RISK",
+                        );
 
                         const renderFactorRow = (
                           factor: ShapFactorResponse,
@@ -1267,15 +1233,18 @@ export const StudentSimulationPage = () => {
                             1,
                             Math.round((absValue / totalAbsShap) * 100),
                           );
-                          const featureInfo = formatFeatureName(factor.feature);
-                          const scorePill = extractFactorScorePill(
-                            factor.feature,
-                            activePrediction.current_marks,
-                            factor.description,
-                          );
                           const cleanDesc = sanitizeShapDescription(
                             factor.description,
                             factor.feature,
+                          );
+                          const displayTitle = resolveFactorTitle(
+                            factor.feature,
+                            cleanDesc,
+                          );
+                          const scorePill = extractFactorEvidence(
+                            factor.feature,
+                            cleanDesc,
+                            activePrediction.current_marks,
                           );
 
                           return (
@@ -1288,7 +1257,7 @@ export const StudentSimulationPage = () => {
                                 <div className="flex items-center justify-between gap-2">
                                   <div className="flex min-w-0 items-center gap-1.5">
                                     <span className="truncate text-xs font-semibold text-slate-800">
-                                      {featureInfo.label}
+                                      {displayTitle}
                                     </span>
                                     {scorePill && (
                                       <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs font-semibold text-slate-700 tabular-nums">

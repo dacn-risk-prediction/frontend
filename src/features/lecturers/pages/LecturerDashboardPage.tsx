@@ -9,7 +9,10 @@ import {
 } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAuthUser } from "@/features/auth";
-import { formatFeatureName } from "@/lib/shap-features";
+import {
+  filterAndSortShapFactors,
+  formatFeatureName,
+} from "@/lib/shap-features";
 import { cn } from "@/lib/utils";
 import type { ClassPrediction } from "@/types";
 import {
@@ -245,7 +248,9 @@ export const LecturerDashboardPage = () => {
             s.is_at_risk ||
             s.risk_level === "MEDIUM"
           ) {
-            const topShap = s.top_shap_factors?.[0];
+            const topShap = filterAndSortShapFactors(s.top_shap_factors, {
+              prioritizeRisk: true,
+            })[0];
             items.push({
               key: `${cp.class_id}-${s.student_id}`,
               studentId: s.student_id,
@@ -702,7 +707,7 @@ export const LecturerDashboardPage = () => {
                         className="h-8 px-2 text-blue-700 hover:bg-blue-50 cursor-pointer"
                         onClick={() =>
                           navigate(
-                            `/lecturer/classes?classId=${encodeURIComponent(cls.class_id)}`,
+                            `/lecturer/classes/${encodeURIComponent(cls.class_id)}`,
                           )
                         }
                       >

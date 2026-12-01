@@ -143,9 +143,12 @@ export const LecturerLayout = () => {
     [currentClasses, unreadCount],
   );
 
+  const isClassDetailRoute = location.pathname.startsWith("/lecturer/classes/");
+
   const currentNav = navItems.find(
     (item) =>
       location.pathname === item.href ||
+      (item.href === "/lecturer/classes" && isClassDetailRoute) ||
       (item.href === "/lecturer/dashboard" &&
         location.pathname === "/lecturer"),
   );
@@ -227,6 +230,7 @@ export const LecturerLayout = () => {
             const Icon = item.icon;
             const isActive =
               location.pathname === item.href ||
+              (item.href === "/lecturer/classes" && isClassDetailRoute) ||
               (item.href === "/lecturer/dashboard" &&
                 location.pathname === "/lecturer");
 
@@ -365,9 +369,27 @@ export const LecturerLayout = () => {
                 className="h-4 w-4 text-slate-400"
                 aria-hidden="true"
               />
-              <span className="font-semibold text-slate-900">
-                {currentTitle}
-              </span>
+              {isClassDetailRoute ? (
+                <>
+                  <Link
+                    to="/lecturer/classes"
+                    className="text-slate-500 transition-colors hover:text-slate-900"
+                  >
+                    Lớp phụ trách
+                  </Link>
+                  <ChevronRight
+                    className="h-4 w-4 text-slate-400"
+                    aria-hidden="true"
+                  />
+                  <span className="font-semibold text-slate-900">
+                    Chi tiết lớp
+                  </span>
+                </>
+              ) : (
+                <span className="font-semibold text-slate-900">
+                  {currentTitle}
+                </span>
+              )}
             </nav>
           </div>
 

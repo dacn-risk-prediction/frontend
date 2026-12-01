@@ -21,6 +21,7 @@ import {
 import {
   LecturerDashboardPage,
   LecturerClassesPage,
+  LecturerClassDetailPage,
   LecturerInterventionsPage,
   LecturerSettingsPage,
 } from "@/features/lecturers"
@@ -97,6 +98,10 @@ const appRouter = createBrowserRouter([
           {
             path: "classes",
             element: <LecturerClassesPage />,
+          },
+          {
+            path: "classes/:classId",
+            element: <LecturerClassDetailPage />,
           },
           {
             path: "alerts",
