@@ -39,17 +39,19 @@ src/
 ├── components/
 │   ├── ui/                  # Reusable shadcn/ui primitives (Button, Dialog, Slider, Table)
 │   └── layout/              # DashboardLayout, Sidebar, Topbar, RoleGuard
-├── features/                # Feature-based modules (Domain-driven)
+├── features/                # Feature-based modules (Role & Domain-driven)
 │   ├── auth/                # Login, token refresh, auth store, user profile
-│   ├── courses/             # Course list, prerequisites viewer, CRUD modals
-│   ├── classes/             # Class management & student enrollment tables
-│   ├── students/            # Student profile, GPA history, risk badges
-│   └── xai-predictions/     # SHAP/LIME charts, Counterfactuals, What-if simulator
+│   ├── advising/            # Shared advising & notification API hooks/contracts
+│   ├── admin/               # Admin portal pages & system management
+│   ├── lecturers/           # Lecturer portal: classes, risk analytics, interventions
+│   └── students/            # Student portal: overview, academic record, XAI, what-if
 │       ├── api/             # React Query hooks & axios calls for this feature
-│       ├── components/      # Feature-specific UI components
+│       ├── pages/           # Top-level routed page screens (*Page.tsx)
+│       ├── components/      # Reusable UI components scoped to this feature
+│       ├── hooks/           # Feature-specific React hooks
 │       ├── schemas/         # Zod validation schemas
 │       └── types/           # TypeScript interfaces matching FastAPI Pydantic schemas
-├── hooks/                   # Shared custom hooks (e.g., useDebounce, usePagination)
+├── hooks/                   # Shared custom hooks (e.g., useDebounce, useActiveSemester)
 ├── lib/
 │   ├── api-client.ts        # Configured Axios instance with JWT Interceptors
 │   └── utils.ts             # cn() helper, formatters
@@ -61,8 +63,8 @@ src/
 ### 1. Unidirectional Code Flow & Feature Isolation
 
 - Enforce unidirectional imports: `shared (components/lib/hooks/types)` → `features` → `app`.
-- **Never** import internal files directly across different features (e.g., `features/students` must not import from `features/classes/components/...`). Compose them at the page/route level inside `src/app/`.
-- Keep page route components thin (10–25 lines): handle layout and compose feature components.
+- **Never** import internal files directly across different features (e.g., `features/students` must not import from `features/lecturers/pages/...` or `features/lecturers/components/...`). Expose public APIs through each feature's `index.ts` and compose routes inside `src/app/router.tsx`.
+- Keep routed `*Page.tsx` modules inside `features/<feature>/pages/` and reusable feature sub-components inside `features/<feature>/components/`; never mix pages and child components in `components/`.
 
 ### 2. Server State vs. Client State (`@tanstack/react-query`)
 
@@ -91,6 +93,7 @@ src/
 - Strict TypeScript mode is mandatory. **Never** use `any`; use `unknown` or explicit interfaces.
 - Every TypeScript response interface must strictly mirror the corresponding FastAPI Pydantic v2 `Response` schema (e.g., `CourseResponse`, `StudentResponse`, `TokenResponse`).
 - Validate all forms and interactive simulation inputs on the client using `zod` + `react-hook-form` matching FastAPI `Field()` constraints (e.g., GPA strictly between `0.0` and `4.0`).
+- Always colocate Zod form validation schemas inside `src/features/<feature>/schemas/` (e.g., `student-schemas.ts`, `lecturer-schemas.ts`, `admin-schemas.ts`) instead of declaring `z.object(...)` inline inside `pages/` or `components/`.
 
 ### 6. XAI Visualizations & What-if Simulator Performance
 

@@ -64,8 +64,10 @@ import {
   useStudentCurrentCourses,
   useStudentEnrollments,
 } from "../api/student-api";
-import { CounterfactualRecourseCard } from "./CounterfactualRecourseCard";
-import { PedagogicalAdviceCard } from "./PedagogicalAdviceCard";
+import { useStudentGraduationStatus } from "../hooks/use-student-graduation-status";
+import { CounterfactualRecourseCard } from "../components/CounterfactualRecourseCard";
+import { GraduatedFeatureNotice } from "../components/GraduatedFeatureNotice";
+import { PedagogicalAdviceCard } from "../components/PedagogicalAdviceCard";
 
 type ActiveTool = "LMS" | "IMPROVE" | "EXPLAIN" | null;
 
@@ -195,6 +197,14 @@ export const StudentSimulationPage = () => {
 
   const { data: user } = useAuthUser();
   const studentId = user?.user_code || user?.id;
+  const {
+    isGraduated,
+    isGraduationResolved,
+    isLoading: isLoadingGraduation,
+    graduateSemester,
+    cumulativeGpa,
+    totalPassedCredits,
+  } = useStudentGraduationStatus(studentId);
   const { data: activeSemester } = useActiveSemester();
   const activeSemesterCode = activeSemester?.semester_code || "HK261";
   const activeSemesterLabel = formatSemesterLabel(activeSemesterCode);
@@ -205,13 +215,15 @@ export const StudentSimulationPage = () => {
     {},
   );
 
-  // 1. Fetch registered courses & enrollments (no batch prediction scan)
+  // 1. Fetch registered courses & enrollments (disabled once graduated, gated until resolved)
   const {
     data: rawCurrentCourses,
     isLoading: isLoadingCourses,
     isError: isCoursesError,
     refetch: refetchCourses,
-  } = useStudentCurrentCourses(studentId);
+  } = useStudentCurrentCourses(studentId, {
+    enabled: isGraduationResolved && !isGraduated,
+  });
   const { data: enrollments } = useStudentEnrollments(studentId);
 
   const activeCourses = useMemo(() => {
@@ -251,7 +263,7 @@ export const StudentSimulationPage = () => {
   const selectedTargetGoal: TargetGoal | null =
     goalByCourse[currentActiveCourseCode] ?? null;
 
-  // 2. Lazy-fetch core prediction ONLY when a course is selected
+  // 2. Lazy-fetch core prediction ONLY when active student selects a course
   const {
     data: singlePrediction,
     isLoading: isLoadingPrediction,
@@ -261,12 +273,21 @@ export const StudentSimulationPage = () => {
     studentId,
     currentActiveCourseCode || undefined,
     activeSemesterCode,
-    { enabled: Boolean(studentId && currentActiveCourseCode) },
+    {
+      enabled:
+        isGraduationResolved &&
+        !isGraduated &&
+        Boolean(studentId && currentActiveCourseCode),
+    },
   );
 
   // 3. Lazy-fetch Counterfactual & 13 Pedagogical Scenarios ONLY when "Cải thiện & Mô phỏng" is opened
   const shouldFetchCounterfactual = Boolean(
-    studentId && currentActiveCourseCode && activeTool === "IMPROVE",
+    isGraduationResolved &&
+      !isGraduated &&
+      studentId &&
+      currentActiveCourseCode &&
+      activeTool === "IMPROVE",
   );
 
   const {
@@ -446,16 +467,47 @@ export const StudentSimulationPage = () => {
             Dự báo Kết quả Học phần
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Chọn môn học để xem dự báo điểm số, mức độ rủi ro và mở công cụ
-            phân tích chi tiết ·{" "}
-            <span className="font-medium text-slate-800">
-              {activeSemesterLabel}
-            </span>
+            {isGraduationResolved && isGraduated ? (
+              <>
+                Sinh viên đã hoàn thành chương trình đào tạo · Dự báo học phần
+                theo học kỳ hiện tại không còn áp dụng.
+              </>
+            ) : (
+              <>
+                Chọn môn học để xem dự báo điểm số, mức độ rủi ro và mở công cụ
+                phân tích chi tiết ·{" "}
+                <span className="font-medium text-slate-800">
+                  {activeSemesterLabel}
+                </span>
+              </>
+            )}
           </p>
         </header>
 
-        {/* Error Recovery Banner */}
-        {isCoursesError && (
+        {!isGraduationResolved && isLoadingGraduation ? (
+          <div className="space-y-3">
+            <Skeleton className="h-5 w-48 bg-slate-100" />
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {[1, 2, 3].map((i) => (
+                <Skeleton
+                  key={i}
+                  className="h-24 w-full rounded-xl bg-slate-100"
+                />
+              ))}
+            </div>
+          </div>
+        ) : isGraduated ? (
+          <GraduatedFeatureNotice
+            featureName="Dự báo Kết quả Học phần (XAI)"
+            description="Bạn đã hoàn thành chương trình đào tạo và không còn học phần đang học trong học kỳ hiện tại. Tính năng dự báo điểm số, phân tích yếu tố tác động (SHAP) và mô phỏng điểm thi cuối kỳ chỉ áp dụng cho sinh viên đang theo học."
+            graduateSemester={graduateSemester}
+            cumulativeGpa={cumulativeGpa}
+            passedCredits={totalPassedCredits}
+          />
+        ) : (
+          <>
+            {/* Error Recovery Banner */}
+            {isCoursesError && (
           <div
             role="alert"
             className="flex flex-col gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 sm:flex-row sm:items-center sm:justify-between"
@@ -1353,6 +1405,8 @@ export const StudentSimulationPage = () => {
               </CollapsibleContent>
             </Collapsible>
           </div>
+        )}
+          </>
         )}
       </div>
     </TooltipProvider>

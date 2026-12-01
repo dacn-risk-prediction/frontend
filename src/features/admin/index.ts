@@ -1,4 +1,4 @@
-export { AdminDashboardPage } from "./components/AdminDashboardPage";
-export { AdminUsersPage } from "./components/AdminUsersPage";
-export { AdminSemestersPage } from "./components/AdminSemestersPage";
-export { AdminAcademicsPage } from "./components/AdminAcademicsPage";
+export { AdminDashboardPage } from "./pages/AdminDashboardPage";
+export { AdminUsersPage } from "./pages/AdminUsersPage";
+export { AdminSemestersPage } from "./pages/AdminSemestersPage";
+export { AdminAcademicsPage } from "./pages/AdminAcademicsPage";

@@ -326,11 +326,14 @@ export const useStudentDetail = (studentId?: string) => {
   })
 }
 
-export const useStudentCurrentCourses = (studentId?: string) => {
+export const useStudentCurrentCourses = (
+  studentId?: string,
+  options?: { enabled?: boolean }
+) => {
   return useQuery({
     queryKey: STUDENT_CURRENT_COURSES_QUERY_KEY(studentId),
     queryFn: () => getStudentCurrentCourses(studentId!),
-    enabled: Boolean(studentId),
+    enabled: Boolean(studentId) && (options?.enabled ?? true),
     staleTime: 5 * 60 * 1000,
   })
 }
@@ -363,12 +366,13 @@ export const useAllCourses = () => {
  */
 export const useStudentPredictions = (
   studentId?: string,
-  semesterCode?: string
+  semesterCode?: string,
+  options?: { enabled?: boolean }
 ) => {
   return useQuery({
     queryKey: STUDENT_PREDICTIONS_QUERY_KEY(studentId, semesterCode),
     queryFn: () => getStudentPredictions(studentId!, semesterCode),
-    enabled: Boolean(studentId),
+    enabled: Boolean(studentId) && (options?.enabled ?? true),
     staleTime: 5 * 60 * 1000,
   })
 }
@@ -467,11 +471,14 @@ export const getStudentWhatIfContext = async (
   return response.data
 }
 
-export const useStudentWhatIfContext = (studentId?: string) => {
+export const useStudentWhatIfContext = (
+  studentId?: string,
+  options?: { enabled?: boolean }
+) => {
   return useQuery({
     queryKey: STUDENT_WHAT_IF_CONTEXT_QUERY_KEY(studentId),
     queryFn: () => getStudentWhatIfContext(studentId!),
-    enabled: Boolean(studentId),
+    enabled: Boolean(studentId) && (options?.enabled ?? true),
     staleTime: 2 * 60 * 1000,
     retry: false,
   })

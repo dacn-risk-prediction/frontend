@@ -53,8 +53,9 @@ import {
   useStudentDetail,
   useStudentCurrentCourses,
   useStudentPredictions,
-  useStudentSummary,
 } from "../api/student-api";
+import { useStudentGraduationStatus } from "../hooks/use-student-graduation-status";
+import { GraduatedFeatureNotice } from "../components/GraduatedFeatureNotice";
 import {
   useAdvisingSessions,
   useCreateOrGetAdvisingSession,
@@ -182,17 +183,29 @@ export const StudentAdvisingPage = () => {
   const activeSemesterCode = activeSemester?.semester_code || "HK261";
   const activeSemesterLabel = formatSemesterLabel(activeSemesterCode);
 
-  // Data fetching
+  const {
+    isGraduated,
+    isGraduationResolved,
+    isLoading: isLoadingGraduation,
+    graduateSemester,
+    cumulativeGpa,
+    totalPassedCredits,
+    summary: studentSummary,
+  } = useStudentGraduationStatus(studentId || undefined);
+
+  // Data fetching (disabled once graduated, gated until graduation status resolved)
+  const shouldLoadActiveCourses = isGraduationResolved && !isGraduated;
   const {
     data: currentCourses,
     isLoading: isLoadingCourses,
     isError: isCoursesError,
     refetch: refetchCourses,
-  } = useStudentCurrentCourses(studentId);
+  } = useStudentCurrentCourses(studentId, { enabled: shouldLoadActiveCourses });
   const { data: predictions, isLoading: isLoadingPreds } =
-    useStudentPredictions(studentId, activeSemesterCode);
+    useStudentPredictions(studentId, activeSemesterCode, {
+      enabled: shouldLoadActiveCourses,
+    });
   const { data: studentDetail } = useStudentDetail(studentId);
-  const { data: studentSummary } = useStudentSummary(studentId);
 
   // Active Tab derived from URL search params (so clicking notifications updates tab immediately)
   const tabParam = searchParams.get("tab");
@@ -337,7 +350,9 @@ export const StudentAdvisingPage = () => {
   // ==========================================
   // Backend Advising Sessions & Queries
   // ==========================================
-  const { data: serverSessions } = useAdvisingSessions(Boolean(studentId));
+  const { data: serverSessions } = useAdvisingSessions(
+    Boolean(studentId) && isGraduationResolved && !isGraduated,
+  );
   const createOrGetSessionMutation = useCreateOrGetAdvisingSession();
   const markSessionReadMutation = useMarkSessionRead();
 
@@ -677,7 +692,13 @@ export const StudentAdvisingPage = () => {
   const isSubmittingBooking =
     createOrGetSessionMutation.isPending || createAppointmentMutation.isPending;
 
-      return (
+  const advisorMajor = studentDetail?.major || "Khoa học Máy tính";
+  const facultyOfficeEmail = "covanhoctap.cse@hcmut.edu.vn";
+  const facultyOfficePhone = "(028) 3864 7256 - Ext: 5842";
+  const facultyOfficeLocation = "P.304 Nhà H6, Cơ sở Dĩ An";
+  const facultyOfficeHours = "Thứ Hai & Thứ Năm: 08:30 - 11:30";
+
+  return (
     <div className="space-y-6 pb-10">
       {/* 1. Page Header */}
       <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
@@ -686,8 +707,21 @@ export const StudentAdvisingPage = () => {
             Cố vấn học vụ &amp; Hướng dẫn môn học
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Trao đổi trực tiếp với giảng viên phụ trách và Văn phòng Cố vấn học vụ ·{" "}
-            <span className="font-medium text-slate-800">{activeSemesterLabel}</span>
+            {isGraduationResolved && isGraduated ? (
+              <>
+                Thông tin liên hệ Văn phòng Cố vấn Học vụ Khoa &amp; Phòng Đào
+                tạo dành cho sinh viên đã tốt nghiệp
+                {graduateSemester ? ` (${graduateSemester})` : ""}.
+              </>
+            ) : (
+              <>
+                Trao đổi trực tiếp với giảng viên phụ trách và Văn phòng Cố vấn
+                học vụ ·{" "}
+                <span className="font-medium text-slate-800">
+                  {activeSemesterLabel}
+                </span>
+              </>
+            )}
           </p>
         </div>
 
@@ -695,8 +729,8 @@ export const StudentAdvisingPage = () => {
           <span className="rounded-md border border-slate-200 bg-white px-2.5 py-1 font-mono text-xs font-semibold text-slate-700">
             MSSV: {studentId || "—"}
           </span>
-          <span className="rounded-md border border-slate-200 bg-white px-2.5 py-1 font-mono text-xs font-semibold text-slate-700">
-            GPA:{" "}
+          <span className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700">
+            {isGraduated ? "CPA" : "GPA"}:{" "}
             {studentSummary?.cumulative_gpa !== undefined
               ? `${studentSummary.cumulative_gpa.toFixed(2)}/4.00`
               : "—"}
@@ -704,7 +738,88 @@ export const StudentAdvisingPage = () => {
         </div>
       </header>
 
-      {isCoursesError && (
+      {!isGraduationResolved && isLoadingGraduation ? (
+        <div className="space-y-4">
+          <Skeleton className="h-52 w-full rounded-xl bg-slate-100" />
+        </div>
+      ) : isGraduated ? (
+        <GraduatedFeatureNotice
+          featureName="Cố vấn & Hướng dẫn môn học trực tuyến"
+          description="Tính năng nhắn tin với giảng viên học phần, đặt lịch hẹn tư vấn và theo dõi kế hoạch hành động chỉ áp dụng cho sinh viên đang theo học trong học kỳ hiện hành. Khi cần hỗ trợ xác nhận bảng điểm, văn bằng hoặc thủ tục sau tốt nghiệp, vui lòng liên hệ Văn phòng Khoa và Phòng Đào tạo bên dưới."
+          graduateSemester={graduateSemester}
+          cumulativeGpa={cumulativeGpa}
+          passedCredits={totalPassedCredits}
+          extraContent={
+            <div className="space-y-4">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Liên hệ Văn phòng Cố vấn Học vụ Khoa &amp; Phòng Đào tạo
+                  </h3>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    Hỗ trợ sau tốt nghiệp · Chuyên ngành {advisorMajor}
+                  </p>
+                </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    window.open(`mailto:${facultyOfficeEmail}`, "_self");
+                  }}
+                  className="h-8 w-fit shrink-0 cursor-pointer gap-1.5 border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  <Mail className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
+                  <span>Gửi Email Văn phòng Khoa</span>
+                </Button>
+              </div>
+
+              <dl className="grid grid-cols-1 gap-x-6 gap-y-2.5 text-xs text-slate-600 sm:grid-cols-2">
+                <div className="flex items-center gap-2">
+                  <MapPin className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
+                  <span>
+                    Địa điểm:{" "}
+                    <strong className="font-semibold text-slate-800">
+                      {facultyOfficeLocation}
+                    </strong>
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Clock className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
+                  <span>
+                    Giờ tiếp sinh viên:{" "}
+                    <strong className="font-semibold text-slate-800">
+                      {facultyOfficeHours}
+                    </strong>
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Mail className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
+                  <span>
+                    Email:{" "}
+                    <a
+                      href={`mailto:${facultyOfficeEmail}`}
+                      className="font-semibold text-blue-700 hover:underline"
+                    >
+                      {facultyOfficeEmail}
+                    </a>
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Phone className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
+                  <span>
+                    Điện thoại:{" "}
+                    <strong className="font-semibold text-slate-800">
+                      {facultyOfficePhone}
+                    </strong>
+                  </span>
+                </div>
+              </dl>
+            </div>
+          }
+        />
+      ) : (
+        <>
+          {isCoursesError && (
         <div
           role="alert"
           className="flex flex-col gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 sm:flex-row sm:items-center sm:justify-between"
@@ -1811,6 +1926,8 @@ export const StudentAdvisingPage = () => {
           )}
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 };

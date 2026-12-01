@@ -10,8 +10,10 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Skeleton } from "@/components/ui/skeleton";
 import { useUnreadAdvisingCount } from "@/features/advising/api/advising-api";
 import { useAuthUser, useLogout } from "@/features/auth";
+import { useStudentGraduationStatus } from "@/features/students/hooks/use-student-graduation-status";
 import {
   formatSemesterLabel,
   useActiveSemester,
@@ -78,30 +80,52 @@ const NAV_ITEMS: NavItem[] = [
   },
 ];
 
+const ACTIVE_ONLY_NAV_HREFS = new Set([
+  "/student/simulation",
+  "/student/what-if",
+]);
+
 export const StudentLayout = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const { data: user } = useAuthUser();
+  const studentId = user?.user_code || user?.id;
+  const { isGraduated, isGraduationResolved, graduateSemester } =
+    useStudentGraduationStatus(studentId);
   const { data: activeSemester } = useActiveSemester();
   const logout = useLogout();
   const activeSemesterLabel = formatSemesterLabel(
     activeSemester?.semester_code,
   );
-  const { data: unreadData } = useUnreadAdvisingCount(!!user);
-  const unreadCount = unreadData?.unread_count ?? 0;
+  const showActiveStudentFeatures = isGraduationResolved && !isGraduated;
+  const { data: unreadData } = useUnreadAdvisingCount(
+    Boolean(user) && showActiveStudentFeatures,
+  );
+  const unreadCount = showActiveStudentFeatures
+    ? (unreadData?.unread_count ?? 0)
+    : 0;
 
   const navItems = useMemo<NavItem[]>(() => {
-    return NAV_ITEMS.map((item) => {
+    return NAV_ITEMS.filter((item) => {
+      if (ACTIVE_ONLY_NAV_HREFS.has(item.href)) {
+        return showActiveStudentFeatures;
+      }
+      return true;
+    }).map((item) => {
       if (item.href === "/student/advising") {
         return {
           ...item,
           badge:
-            unreadCount > 0 ? (unreadCount > 99 ? "99+" : unreadCount) : undefined,
+            showActiveStudentFeatures && unreadCount > 0
+              ? unreadCount > 99
+                ? "99+"
+                : unreadCount
+              : undefined,
         };
       }
       return item;
     });
-  }, [unreadCount]);
+  }, [showActiveStudentFeatures, unreadCount]);
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
@@ -283,34 +307,74 @@ export const StudentLayout = () => {
             sidebarCollapsed ? "flex justify-center p-2.5" : "p-3.5",
           )}
         >
-          <div
-            className={cn(
-              "flex items-center rounded-lg border border-slate-200 bg-white transition-all",
-              sidebarCollapsed
-                ? "h-10 w-10 justify-center"
-                : "w-full gap-2.5 px-3 py-2.5",
-            )}
-            title={
-              sidebarCollapsed
-                ? `${activeSemesterLabel} · Đang hoạt động`
-                : undefined
-            }
-          >
-            <ShieldCheck
-              className="h-4.5 w-4.5 shrink-0 text-primary"
-              aria-hidden="true"
+          {!isGraduationResolved ? (
+            <Skeleton
+              className={cn(
+                "rounded-lg bg-slate-200/70",
+                sidebarCollapsed ? "h-10 w-10" : "h-14 w-full",
+              )}
             />
-            {!sidebarCollapsed && (
-              <div className="min-w-0 flex-1 overflow-hidden">
-                <p className="truncate text-xs font-semibold text-slate-900 tabular-nums">
-                  {activeSemesterLabel}
-                </p>
-                <p className="truncate text-xs text-slate-500">
-                  Học kỳ hiện hành
-                </p>
-              </div>
-            )}
-          </div>
+          ) : isGraduated ? (
+            <div
+              className={cn(
+                "flex items-center rounded-lg border border-emerald-200 bg-emerald-50/70 transition-all",
+                sidebarCollapsed
+                  ? "h-10 w-10 justify-center"
+                  : "w-full gap-2.5 px-3 py-2.5",
+              )}
+              title={
+                sidebarCollapsed
+                  ? `Đã tốt nghiệp${graduateSemester ? ` (${graduateSemester})` : ""}`
+                  : undefined
+              }
+            >
+              <GraduationCap
+                className="h-4.5 w-4.5 shrink-0 text-emerald-600"
+                aria-hidden="true"
+              />
+              {!sidebarCollapsed && (
+                <div className="min-w-0 flex-1 overflow-hidden">
+                  <p className="truncate text-xs font-semibold text-emerald-900">
+                    Đã tốt nghiệp
+                  </p>
+                  <p className="truncate text-xs text-emerald-700 tabular-nums">
+                    {graduateSemester
+                      ? `Hoàn thành tại ${graduateSemester}`
+                      : "Đã hoàn thành CTĐT"}
+                  </p>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div
+              className={cn(
+                "flex items-center rounded-lg border border-slate-200 bg-white transition-all",
+                sidebarCollapsed
+                  ? "h-10 w-10 justify-center"
+                  : "w-full gap-2.5 px-3 py-2.5",
+              )}
+              title={
+                sidebarCollapsed
+                  ? `${activeSemesterLabel} · Đang hoạt động`
+                  : undefined
+              }
+            >
+              <ShieldCheck
+                className="h-4.5 w-4.5 shrink-0 text-primary"
+                aria-hidden="true"
+              />
+              {!sidebarCollapsed && (
+                <div className="min-w-0 flex-1 overflow-hidden">
+                  <p className="truncate text-xs font-semibold text-slate-900 tabular-nums">
+                    {activeSemesterLabel}
+                  </p>
+                  <p className="truncate text-xs text-slate-500">
+                    Học kỳ hiện hành
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </aside>
 
@@ -361,13 +425,17 @@ export const StudentLayout = () => {
 
           {/* Right Header Actions */}
           <div className="flex items-center gap-3">
-            <NotificationBell
-              role="student"
-              unreadCount={unreadCount}
-              enabled={Boolean(user)}
-            />
+            {showActiveStudentFeatures && (
+              <>
+                <NotificationBell
+                  role="student"
+                  unreadCount={unreadCount}
+                  enabled={Boolean(user)}
+                />
 
-            <div className="h-5 w-px bg-slate-200" aria-hidden="true" />
+                <div className="h-5 w-px bg-slate-200" aria-hidden="true" />
+              </>
+            )}
 
             {/* User Dropdown Menu */}
             <DropdownMenu>
@@ -405,8 +473,17 @@ export const StudentLayout = () => {
                         </p>
                       )}
                       <div className="pt-1">
-                        <span className="inline-flex items-center rounded-md bg-sidebar-accent px-2 py-0.5 text-xs font-semibold text-sidebar-accent-foreground">
-                          Tài khoản Sinh viên
+                        <span
+                          className={cn(
+                            "inline-flex items-center rounded-md px-2 py-0.5 text-xs font-semibold",
+                            isGraduated
+                              ? "border border-emerald-200 bg-emerald-50 text-emerald-700"
+                              : "bg-sidebar-accent text-sidebar-accent-foreground",
+                          )}
+                        >
+                          {isGraduated
+                            ? "Sinh viên đã tốt nghiệp"
+                            : "Tài khoản Sinh viên"}
                         </span>
                       </div>
                     </div>

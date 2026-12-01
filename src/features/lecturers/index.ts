@@ -1,6 +1,6 @@
-export * from "./components/LecturerDashboardPage";
-export * from "./components/LecturerClassesPage";
-export * from "./components/LecturerInterventionsPage";
-export * from "./components/LecturerSettingsPage";
+export * from "./pages/LecturerDashboardPage";
+export * from "./pages/LecturerClassesPage";
+export * from "./pages/LecturerInterventionsPage";
+export * from "./pages/LecturerSettingsPage";
 export * from "./api/lecturer-api";
 

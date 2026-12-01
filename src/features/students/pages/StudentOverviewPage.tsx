@@ -36,8 +36,8 @@ import {
   useStudentCurrentCourses,
   useStudentDetail,
   useStudentEnrollments,
-  useStudentSummary,
 } from "../api/student-api";
+import { useStudentGraduationStatus } from "../hooks/use-student-graduation-status";
 
 const DEGREE_TOTAL_CREDITS = 128;
 const CTXH_TARGET_DAYS = 15;
@@ -52,27 +52,57 @@ export const StudentOverviewPage = () => {
   const resolvedActiveSemester = activeSemester?.semester_code || "HK261";
   const activeSemesterLabel = formatSemesterLabel(resolvedActiveSemester);
 
-  const {
-    data: summary,
-    isLoading: isLoadingSummary,
-    isError: isSummaryError,
-    refetch: refetchSummary,
-  } = useStudentSummary(studentId);
-
   const { data: studentDetail, isLoading: isLoadingDetail } =
     useStudentDetail(studentId);
+  const { data: enrollments } = useStudentEnrollments(studentId);
+  const { data: allCourses } = useAllCourses();
+
+  const uncountedExemptedCredits = useMemo(() => {
+    if (!enrollments) return 0;
+    const courseCreditsMap = new Map<string, number>();
+    if (allCourses) {
+      for (const c of allCourses) {
+        courseCreditsMap.set(c.course_code, Number(c.credits) || 0);
+      }
+    }
+    return enrollments.reduce((acc, e) => {
+      if (
+        e.final_score !== null &&
+        e.final_score !== undefined &&
+        Number(e.final_score) === 12 &&
+        e.passed !== true
+      ) {
+        return acc + (courseCreditsMap.get(e.course_code) ?? 0);
+      }
+      return acc;
+    }, 0);
+  }, [enrollments, allCourses]);
+
+  const {
+    summary,
+    isLoading: isLoadingSummary,
+    isError: isSummaryError,
+    isGraduated,
+    isGraduationResolved,
+    graduateSemester: resolvedGraduateSemester,
+    refetch: refetchSummary,
+  } = useStudentGraduationStatus(studentId, {
+    extraPassedCredits: uncountedExemptedCredits,
+  });
+
+  const showActiveStudentFeatures = isGraduationResolved && !isGraduated;
 
   const {
     data: currentCourses,
     isLoading: isLoadingCourses,
     isError: isCoursesError,
     refetch: refetchCourses,
-  } = useStudentCurrentCourses(studentId);
+  } = useStudentCurrentCourses(studentId, {
+    enabled: showActiveStudentFeatures,
+  });
 
-  const { data: enrollments } = useStudentEnrollments(studentId);
-  const { data: allCourses } = useAllCourses();
-
-  const hasDataError = isSummaryError || isCoursesError;
+  const hasDataError =
+    isSummaryError || (showActiveStudentFeatures && isCoursesError);
 
   const exemptedCourseSet = useMemo(() => {
     const codes = new Set<string>();
@@ -150,34 +180,6 @@ export const StudentOverviewPage = () => {
     return 0;
   }, [summary]);
 
-  const uncountedExemptedCredits = useMemo(() => {
-    if (!enrollments) return 0;
-    const courseCreditsMap = new Map<string, number>();
-    if (allCourses) {
-      for (const c of allCourses) {
-        courseCreditsMap.set(c.course_code, Number(c.credits) || 0);
-      }
-    }
-    if (currentCourses) {
-      for (const c of currentCourses) {
-        if (!courseCreditsMap.has(c.course_code)) {
-          courseCreditsMap.set(c.course_code, Number(c.credits) || 0);
-        }
-      }
-    }
-    return enrollments.reduce((acc, e) => {
-      if (
-        e.final_score !== null &&
-        e.final_score !== undefined &&
-        Number(e.final_score) === 12 &&
-        e.passed !== true
-      ) {
-        return acc + (courseCreditsMap.get(e.course_code) ?? 0);
-      }
-      return acc;
-    }, 0);
-  }, [enrollments, allCourses, currentCourses]);
-
   const passedCredits =
     (summary?.total_passed_credits ?? 0) + uncountedExemptedCredits;
   const creditsPercentage = Math.min(
@@ -185,44 +187,7 @@ export const StudentOverviewPage = () => {
     Math.round((passedCredits / DEGREE_TOTAL_CREDITS) * 100),
   );
   const remainingCredits = Math.max(0, DEGREE_TOTAL_CREDITS - passedCredits);
-
-  const isGraduated = useMemo(() => {
-    if (typeof summary?.is_graduated === "boolean") {
-      return summary.is_graduated;
-    }
-
-    const title = user?.title?.toLowerCase();
-    if (
-      title === "graduated" ||
-      title === "graduate" ||
-      title === "alumni" ||
-      title === "alumnus"
-    ) {
-      return true;
-    }
-
-    if (summary && passedCredits >= DEGREE_TOTAL_CREDITS) {
-      return true;
-    }
-
-    return false;
-  }, [user?.title, summary, passedCredits]);
-
-  const graduateSemester = useMemo(() => {
-    if (summary?.semester_gpas && summary.semester_gpas.length > 0) {
-      const completed = summary.semester_gpas.filter(
-        (s) =>
-          Number(s.passed_credits ?? 0) > 0 ||
-          Number(s.semester_gpa ?? s.gpa ?? 0) > 0,
-      );
-      if (completed.length > 0) {
-        return completed[completed.length - 1].semester_code;
-      }
-      return summary.semester_gpas[summary.semester_gpas.length - 1]
-        .semester_code;
-    }
-    return "HK172";
-  }, [summary]);
+  const graduateSemester = resolvedGraduateSemester ?? "HK172";
 
   const currentTermEnrollment = useMemo(() => {
     if (currentCourses !== undefined) {
@@ -362,23 +327,52 @@ export const StudentOverviewPage = () => {
             Xin chào, {greetingName}
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Tổng quan kết quả học tập và điều kiện tốt nghiệp ·{" "}
-            <span className="font-medium text-slate-800">
-              {activeSemesterLabel}
-            </span>
+            {isGraduationResolved && isGraduated ? (
+              <>
+                Tổng quan kết quả học tập toàn khóa ·{" "}
+                <span className="font-medium text-emerald-700">
+                  Đã tốt nghiệp
+                  {resolvedGraduateSemester
+                    ? ` (${resolvedGraduateSemester})`
+                    : ""}
+                </span>
+              </>
+            ) : (
+              <>
+                Tổng quan kết quả học tập và điều kiện tốt nghiệp ·{" "}
+                <span className="font-medium text-slate-800">
+                  {activeSemesterLabel}
+                </span>
+              </>
+            )}
           </p>
         </div>
 
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => navigate("/student/advising")}
-          className="h-9 w-fit cursor-pointer gap-2 border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 shadow-2xs hover:bg-slate-50 hover:text-blue-700"
-        >
-          <UserCheck className="h-4 w-4 text-blue-600" />
-          <span>Cố vấn Học vụ</span>
-          <ArrowRight className="h-3.5 w-3.5 text-slate-400" />
-        </Button>
+        {!isGraduationResolved ? (
+          <Skeleton className="h-9 w-36 rounded-lg bg-slate-100" />
+        ) : showActiveStudentFeatures ? (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => navigate("/student/advising")}
+            className="h-9 w-fit cursor-pointer gap-2 border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 shadow-2xs hover:bg-slate-50 hover:text-blue-700"
+          >
+            <UserCheck className="h-4 w-4 text-blue-600" />
+            <span>Cố vấn Học vụ</span>
+            <ArrowRight className="h-3.5 w-3.5 text-slate-400" />
+          </Button>
+        ) : (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => navigate("/student/record")}
+            className="h-9 w-fit cursor-pointer gap-2 border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 shadow-2xs hover:bg-slate-50 hover:text-blue-700"
+          >
+            <BookOpen className="h-4 w-4 text-emerald-600" />
+            <span>Xem Hồ sơ học tập</span>
+            <ArrowRight className="h-3.5 w-3.5 text-slate-400" />
+          </Button>
+        )}
       </header>
 
       {/* Error Recovery Banner */}
@@ -1083,13 +1077,20 @@ export const StudentOverviewPage = () => {
           <CardHeader className="border-b border-slate-100 pb-3.5">
             <div className="flex items-center justify-between gap-2">
               <CardTitle className="text-base font-bold text-slate-900">
-                Học phần đang học
+                {isGraduationResolved && isGraduated
+                  ? "Tình trạng học kỳ"
+                  : "Học phần đang học"}
               </CardTitle>
               <Badge
                 variant="outline"
-                className="border-blue-200 bg-blue-50 text-xs font-semibold text-blue-700 tabular-nums"
+                className={cn(
+                  "text-xs font-semibold tabular-nums",
+                  isGraduationResolved && isGraduated
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                    : "border-blue-200 bg-blue-50 text-blue-700",
+                )}
               >
-                {isLoadingCourses
+                {!isGraduationResolved || isLoadingCourses
                   ? "Đang tải..."
                   : isGraduated
                     ? "Hoàn thành"
@@ -1097,12 +1098,14 @@ export const StudentOverviewPage = () => {
               </Badge>
             </div>
             <CardDescription className="text-xs text-slate-500">
-              {activeSemesterLabel}
+              {isGraduationResolved && isGraduated
+                ? `Hoàn thành tại ${graduateSemester}`
+                : activeSemesterLabel}
             </CardDescription>
           </CardHeader>
 
           <CardContent className="flex-1 p-0">
-            {isLoadingCourses ? (
+            {!isGraduationResolved || isLoadingCourses ? (
               <div className="divide-y divide-slate-100">
                 {[1, 2, 3].map((i) => (
                   <div key={i} className="space-y-2 px-5 py-3.5">
@@ -1199,27 +1202,29 @@ export const StudentOverviewPage = () => {
         </Card>
       </div>
 
-      {/* 5. Primary Action Callout (XAI Simulation) */}
-      <section className="flex flex-col gap-4 rounded-xl border border-blue-200/80 bg-blue-50/60 p-6 sm:flex-row sm:items-center sm:justify-between">
-        <div className="max-w-2xl space-y-1">
-          <div className="flex items-center gap-2 text-sm font-bold text-slate-900 sm:text-base">
-            <Sparkles className="h-4 w-4 text-blue-600" aria-hidden="true" />
-            <span>Mô phỏng kết quả học tập với XAI</span>
+      {/* 5. Primary Action Callout (XAI Simulation — active students only) */}
+      {showActiveStudentFeatures && (
+        <section className="flex flex-col gap-4 rounded-xl border border-blue-200/80 bg-blue-50/60 p-6 sm:flex-row sm:items-center sm:justify-between">
+          <div className="max-w-2xl space-y-1">
+            <div className="flex items-center gap-2 text-sm font-bold text-slate-900 sm:text-base">
+              <Sparkles className="h-4 w-4 text-blue-600" aria-hidden="true" />
+              <span>Mô phỏng kết quả học tập với XAI</span>
+            </div>
+            <p className="text-xs leading-relaxed text-slate-600 sm:text-sm">
+              Thử nghiệm kịch bản điểm số cho các môn đang học để xem tác động lên
+              GPA tích lũy và nhận giải thích minh bạch từ hệ thống.
+            </p>
           </div>
-          <p className="text-xs leading-relaxed text-slate-600 sm:text-sm">
-            Thử nghiệm kịch bản điểm số cho các môn đang học để xem tác động lên
-            GPA tích lũy và nhận giải thích minh bạch từ hệ thống.
-          </p>
-        </div>
 
-        <Button
-          onClick={() => navigate("/student/simulation")}
-          className="h-10 w-fit shrink-0 cursor-pointer gap-2 bg-blue-600 px-5 text-sm font-semibold text-white shadow-xs hover:bg-blue-700"
-        >
-          <span>Mở Trình Dự báo</span>
-          <ArrowRight className="h-4 w-4" aria-hidden="true" />
-        </Button>
-      </section>
+          <Button
+            onClick={() => navigate("/student/simulation")}
+            className="h-10 w-fit shrink-0 cursor-pointer gap-2 bg-blue-600 px-5 text-sm font-semibold text-white shadow-xs hover:bg-blue-700"
+          >
+            <span>Mở Trình Dự báo</span>
+            <ArrowRight className="h-4 w-4" aria-hidden="true" />
+          </Button>
+        </section>
+      )}
     </div>
   );
 };

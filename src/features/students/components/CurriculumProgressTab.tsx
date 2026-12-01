@@ -42,6 +42,7 @@ interface CurriculumProgressTabProps {
   enrollments: Enrollment[];
   currentCourses: StudentCurrentCourseItem[];
   allCourses: Course[];
+  isGraduated?: boolean;
 }
 
 export const CurriculumProgressTab = ({
@@ -49,6 +50,7 @@ export const CurriculumProgressTab = ({
   enrollments,
   currentCourses,
   allCourses,
+  isGraduated = false,
 }: CurriculumProgressTabProps) => {
   const {
     data: curriculums = [],
@@ -212,12 +214,20 @@ export const CurriculumProgressTab = ({
     return Array.from(blockMap.values());
   }, [curriculumDetail, courseCatalogMap, courseStatusMap]);
 
+  const effectiveStatusFilter =
+    isGraduated && statusFilter === "enrolled" ? "ALL" : statusFilter;
+
   const filteredBlocks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return groupedBlocks
       .map((block) => {
         const matchingCourses = block.courses.filter((c) => {
-          if (statusFilter !== "ALL" && c.status !== statusFilter) return false;
+          if (
+            effectiveStatusFilter !== "ALL" &&
+            c.status !== effectiveStatusFilter
+          ) {
+            return false;
+          }
           if (q) {
             return (
               c.courseCode.toLowerCase().includes(q) ||
@@ -231,7 +241,7 @@ export const CurriculumProgressTab = ({
         return { ...block, courses: matchingCourses };
       })
       .filter((b): b is NonNullable<typeof b> => b !== null);
-  }, [groupedBlocks, searchQuery, statusFilter]);
+  }, [groupedBlocks, searchQuery, effectiveStatusFilter]);
 
   const totalCurriculumStats = useMemo(() => {
     let passed = 0;
@@ -330,10 +340,14 @@ export const CurriculumProgressTab = ({
                     id: "passed",
                     label: `Đã đạt (${totalCurriculumStats.passed})`,
                   },
-                  {
-                    id: "enrolled",
-                    label: `Đang học (${totalCurriculumStats.enrolled})`,
-                  },
+                  ...(!isGraduated
+                    ? [
+                        {
+                          id: "enrolled" as const,
+                          label: `Đang học (${totalCurriculumStats.enrolled})`,
+                        },
+                      ]
+                    : []),
                   {
                     id: "failed",
                     label: `Chưa đạt (${totalCurriculumStats.failed})`,
@@ -346,12 +360,12 @@ export const CurriculumProgressTab = ({
               ).map((pill) => (
                 <Button
                   key={pill.id}
-                  variant={statusFilter === pill.id ? "default" : "outline"}
+                  variant={effectiveStatusFilter === pill.id ? "default" : "outline"}
                   size="sm"
                   onClick={() => setStatusFilter(pill.id)}
                   className={cn(
                     "h-8 cursor-pointer rounded-lg px-3 text-xs font-semibold",
-                    statusFilter === pill.id
+                    effectiveStatusFilter === pill.id
                       ? "bg-slate-900 text-white hover:bg-slate-800"
                       : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50",
                   )}

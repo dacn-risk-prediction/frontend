@@ -36,9 +36,9 @@ import {
   useStudentCurrentCourses,
   useStudentDetail,
   useStudentEnrollments,
-  useStudentSummary,
 } from "../api/student-api";
-import { CurriculumProgressTab } from "./CurriculumProgressTab";
+import { useStudentGraduationStatus } from "../hooks/use-student-graduation-status";
+import { CurriculumProgressTab } from "../components/CurriculumProgressTab";
 
 const DEGREE_TOTAL_CREDITS = 128;
 
@@ -123,12 +123,6 @@ export const StudentAcademicRecordPage = () => {
   const { data: activeSemester } = useActiveSemester();
   const resolvedActiveSemester = activeSemester?.semester_code || "HK261";
 
-  const {
-    data: summary,
-    isLoading: isLoadingSummary,
-    isError: isSummaryError,
-    refetch: refetchSummary,
-  } = useStudentSummary(studentId);
   const { data: studentDetail, isLoading: isLoadingDetail } =
     useStudentDetail(studentId);
   const {
@@ -137,70 +131,7 @@ export const StudentAcademicRecordPage = () => {
     isError: isEnrollmentsError,
     refetch: refetchEnrollments,
   } = useStudentEnrollments(studentId);
-  const {
-    data: currentCourses,
-    isLoading: isLoadingCurrentCourses,
-    isError: isCurrentError,
-    refetch: refetchCurrent,
-  } = useStudentCurrentCourses(studentId);
   const { data: allCourses } = useAllCourses();
-
-  const isLoadingTranscript =
-    isLoadingSummary || isLoadingEnrollments || isLoadingCurrentCourses;
-  const hasDataError = isSummaryError || isEnrollmentsError || isCurrentError;
-
-  const [selectedSemester, setSelectedSemester] = useState<string>("ALL");
-  const [searchQuery, setSearchQuery] = useState<string>("");
-  const [statusFilter, setStatusFilter] = useState<
-    "ALL" | "PASSED" | "ENROLLED" | "FAILED"
-  >("ALL");
-
-  const [collapsedMap, setCollapsedMap] = useState<Record<string, boolean>>({});
-
-  const toggleSemester = (code: string) => {
-    setCollapsedMap((prev) => ({
-      ...prev,
-      [code]: !prev[code],
-    }));
-  };
-
-  const isGraduated = useMemo(() => {
-    if (typeof summary?.is_graduated === "boolean") {
-      return summary.is_graduated;
-    }
-
-    const title = user?.title?.toLowerCase();
-    if (
-      title === "graduated" ||
-      title === "graduate" ||
-      title === "alumni" ||
-      title === "alumnus"
-    ) {
-      return true;
-    }
-
-    if (summary && summary.total_passed_credits >= DEGREE_TOTAL_CREDITS) {
-      return true;
-    }
-
-    return false;
-  }, [user?.title, summary]);
-
-  const graduateSemester = useMemo(() => {
-    if (summary?.semester_gpas && summary.semester_gpas.length > 0) {
-      const completed = summary.semester_gpas.filter(
-        (s) =>
-          Number(s.passed_credits ?? 0) > 0 ||
-          Number(s.semester_gpa ?? s.gpa ?? 0) > 0,
-      );
-      if (completed.length > 0) {
-        return completed[completed.length - 1].semester_code;
-      }
-      return summary.semester_gpas[summary.semester_gpas.length - 1]
-        .semester_code;
-    }
-    return "HK172";
-  }, [summary]);
 
   const uncountedExemptedCredits = useMemo(() => {
     if (!enrollments) return 0;
@@ -220,6 +151,51 @@ export const StudentAcademicRecordPage = () => {
       return acc;
     }, 0);
   }, [enrollments, allCourses]);
+
+  const {
+    summary,
+    isLoading: isLoadingSummary,
+    isError: isSummaryError,
+    isGraduated,
+    isGraduationResolved,
+    graduateSemester: resolvedGraduateSemester,
+    refetch: refetchSummary,
+  } = useStudentGraduationStatus(studentId, {
+    extraPassedCredits: uncountedExemptedCredits,
+  });
+
+  const {
+    data: currentCourses,
+    isLoading: isLoadingCurrentCourses,
+    isError: isCurrentError,
+    refetch: refetchCurrent,
+  } = useStudentCurrentCourses(studentId, {
+    enabled: isGraduationResolved && !isGraduated,
+  });
+
+  const isLoadingTranscript =
+    isLoadingSummary || isLoadingEnrollments || isLoadingCurrentCourses;
+  const hasDataError =
+    isSummaryError ||
+    isEnrollmentsError ||
+    (isGraduationResolved && !isGraduated && isCurrentError);
+
+  const [selectedSemester, setSelectedSemester] = useState<string>("ALL");
+  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [statusFilter, setStatusFilter] = useState<
+    "ALL" | "PASSED" | "ENROLLED" | "FAILED"
+  >("ALL");
+
+  const [collapsedMap, setCollapsedMap] = useState<Record<string, boolean>>({});
+
+  const toggleSemester = (code: string) => {
+    setCollapsedMap((prev) => ({
+      ...prev,
+      [code]: !prev[code],
+    }));
+  };
+
+  const graduateSemester = resolvedGraduateSemester ?? "HK172";
 
   const passedCredits =
     (summary?.total_passed_credits ?? 0) + uncountedExemptedCredits;
@@ -504,6 +480,9 @@ export const StudentAcademicRecordPage = () => {
     [groupedSemesters],
   );
 
+  const effectiveStatusFilter =
+    isGraduated && statusFilter === "ENROLLED" ? "ALL" : statusFilter;
+
   const filteredSemesterGroups = useMemo(() => {
     return groupedSemesters
       .map((group) => {
@@ -515,13 +494,13 @@ export const StudentAcademicRecordPage = () => {
         }
 
         const matchingCourses = group.courses.filter((course) => {
-          if (statusFilter === "PASSED" && course.status !== "completed") {
+          if (effectiveStatusFilter === "PASSED" && course.status !== "completed") {
             return false;
           }
-          if (statusFilter === "ENROLLED" && course.status !== "enrolled") {
+          if (effectiveStatusFilter === "ENROLLED" && course.status !== "enrolled") {
             return false;
           }
-          if (statusFilter === "FAILED" && course.status !== "failed") {
+          if (effectiveStatusFilter === "FAILED" && course.status !== "failed") {
             return false;
           }
 
@@ -539,7 +518,7 @@ export const StudentAcademicRecordPage = () => {
         }
 
         if (
-          statusFilter !== "ALL" &&
+          effectiveStatusFilter !== "ALL" &&
           matchingCourses.length === 0 &&
           group.courses.length > 0
         ) {
@@ -552,11 +531,11 @@ export const StudentAcademicRecordPage = () => {
         };
       })
       .filter((g): g is SemesterGroup => g !== null);
-  }, [groupedSemesters, selectedSemester, statusFilter, searchQuery]);
+  }, [groupedSemesters, selectedSemester, effectiveStatusFilter, searchQuery]);
 
   const hasActiveFilters =
     selectedSemester !== "ALL" ||
-    statusFilter !== "ALL" ||
+    effectiveStatusFilter !== "ALL" ||
     searchQuery.trim().length > 0;
 
   return (
@@ -800,6 +779,7 @@ export const StudentAcademicRecordPage = () => {
           enrollments={enrollments ?? []}
           currentCourses={currentCourses ?? []}
           allCourses={allCourses ?? []}
+          isGraduated={isGraduated}
         />
       ) : (
         <Card className="border-slate-200 bg-white shadow-xs">
@@ -858,11 +838,11 @@ export const StudentAcademicRecordPage = () => {
                 Trạng thái:
               </span>
               <Button
-                variant={statusFilter === "ALL" ? "default" : "outline"}
+                variant={effectiveStatusFilter === "ALL" ? "default" : "outline"}
                 size="sm"
                 className={cn(
                   "h-7 cursor-pointer rounded-md px-2.5 text-xs font-medium",
-                  statusFilter === "ALL"
+                  effectiveStatusFilter === "ALL"
                     ? "bg-slate-900 text-white hover:bg-slate-800"
                     : "bg-white text-slate-600 hover:bg-slate-50",
                 )}
@@ -871,11 +851,11 @@ export const StudentAcademicRecordPage = () => {
                 Tất cả ({groupedSemesters.length})
               </Button>
               <Button
-                variant={statusFilter === "PASSED" ? "default" : "outline"}
+                variant={effectiveStatusFilter === "PASSED" ? "default" : "outline"}
                 size="sm"
                 className={cn(
                   "h-7 cursor-pointer rounded-md px-2.5 text-xs font-medium",
-                  statusFilter === "PASSED"
+                  effectiveStatusFilter === "PASSED"
                     ? "bg-emerald-600 text-white hover:bg-emerald-700"
                     : "bg-white text-slate-600 hover:bg-slate-50",
                 )}
@@ -883,25 +863,29 @@ export const StudentAcademicRecordPage = () => {
               >
                 Đã đạt
               </Button>
+              {!isGraduated && (
+                <Button
+                  variant={
+                    effectiveStatusFilter === "ENROLLED" ? "default" : "outline"
+                  }
+                  size="sm"
+                  className={cn(
+                    "h-7 cursor-pointer rounded-md px-2.5 text-xs font-medium",
+                    effectiveStatusFilter === "ENROLLED"
+                      ? "bg-blue-600 text-white hover:bg-blue-700"
+                      : "bg-white text-slate-600 hover:bg-slate-50",
+                  )}
+                  onClick={() => setStatusFilter("ENROLLED")}
+                >
+                  Đang học
+                </Button>
+              )}
               <Button
-                variant={statusFilter === "ENROLLED" ? "default" : "outline"}
+                variant={effectiveStatusFilter === "FAILED" ? "default" : "outline"}
                 size="sm"
                 className={cn(
                   "h-7 cursor-pointer rounded-md px-2.5 text-xs font-medium",
-                  statusFilter === "ENROLLED"
-                    ? "bg-blue-600 text-white hover:bg-blue-700"
-                    : "bg-white text-slate-600 hover:bg-slate-50",
-                )}
-                onClick={() => setStatusFilter("ENROLLED")}
-              >
-                Đang học
-              </Button>
-              <Button
-                variant={statusFilter === "FAILED" ? "default" : "outline"}
-                size="sm"
-                className={cn(
-                  "h-7 cursor-pointer rounded-md px-2.5 text-xs font-medium",
-                  statusFilter === "FAILED"
+                  effectiveStatusFilter === "FAILED"
                     ? "bg-rose-600 text-white hover:bg-rose-700"
                     : "bg-white text-slate-600 hover:bg-slate-50",
                 )}

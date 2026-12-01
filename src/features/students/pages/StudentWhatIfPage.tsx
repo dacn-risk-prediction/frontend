@@ -57,6 +57,8 @@ import {
   simulateStudentWhatIf,
   useStudentWhatIfContext,
 } from "../api/student-api";
+import { useStudentGraduationStatus } from "../hooks/use-student-graduation-status";
+import { GraduatedFeatureNotice } from "../components/GraduatedFeatureNotice";
 
 type WhatIfTabMode = "recommend" | "sandbox";
 type EffortPreset = "ai" | "boost" | "custom";
@@ -68,7 +70,7 @@ const DEGREE_TARGETS = [
   { value: 3.6, shortLabel: "Xuất sắc", fullLabel: "Xuất sắc", threshold: "≥ 3.6" },
 ] as const;
 
-const SEMESTER_OPTIONS = [1, 2, 3, 4, 5, 6, 7, 8] as const;
+const MAX_PROGRAM_SEMESTERS = 8;
 const GPA_MILESTONES = [1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0] as const;
 
 function pickSmartDefaultTargetGpa(currentCpa: number): number {
@@ -212,12 +214,28 @@ export const StudentWhatIfPage = () => {
   const studentId = user?.user_code || user?.id;
 
   const {
+    isGraduated: isGraduatedFromSummary,
+    isGraduationResolved: isSummaryGraduationResolved,
+    isLoading: isLoadingGraduation,
+    graduateSemester,
+    cumulativeGpa,
+    totalPassedCredits,
+  } = useStudentGraduationStatus(studentId);
+
+  const {
     data: context,
     isLoading: isLoadingContext,
     isError: isContextError,
     error: contextError,
     refetch: refetchContext,
-  } = useStudentWhatIfContext(studentId);
+  } = useStudentWhatIfContext(studentId, {
+    enabled: isSummaryGraduationResolved && !isGraduatedFromSummary,
+  });
+
+  const isGraduated = isGraduatedFromSummary || context?.is_graduated === true;
+  const isCheckingEligibility =
+    (!isSummaryGraduationResolved && isLoadingGraduation) ||
+    (!isGraduatedFromSummary && isLoadingContext);
 
   // Shared 2-tab mode & goal state
   const [activeTab, setActiveTab] = useState<WhatIfTabMode>("recommend");
@@ -260,13 +278,69 @@ export const StudentWhatIfPage = () => {
     [context?.current_cpa],
   );
 
+  const maxRealisticSemesters = useMemo(() => {
+    const remainingCredits = context?.remaining_new_credits ?? 60;
+    if (remainingCredits <= 0) return 1;
+    return Math.min(
+      MAX_PROGRAM_SEMESTERS,
+      Math.max(2, Math.ceil(remainingCredits / 10)),
+    );
+  }, [context?.remaining_new_credits]);
+
+  const minRealisticSemesters = useMemo(() => {
+    const remainingCredits = context?.remaining_new_credits ?? 0;
+    if (remainingCredits <= 0) return 1;
+    // Assume max realistic course load is ~24 TC/semester so 41 TC requires >= 2 semesters.
+    return Math.min(
+      maxRealisticSemesters,
+      Math.max(1, Math.ceil(remainingCredits / 24)),
+    );
+  }, [context?.remaining_new_credits, maxRealisticSemesters]);
+
+  const semesterOptions = useMemo(
+    () =>
+      Array.from(
+        { length: maxRealisticSemesters - minRealisticSemesters + 1 },
+        (_, i) => minRealisticSemesters + i,
+      ),
+    [minRealisticSemesters, maxRealisticSemesters],
+  );
+
   const defaultSemesters = useMemo(() => {
-    const raw = context?.estimated_remaining_semesters ?? 4;
-    return Math.min(8, Math.max(1, raw));
-  }, [context?.estimated_remaining_semesters]);
+    const remainingCredits = context?.remaining_new_credits ?? 0;
+    const backendEst = context?.estimated_remaining_semesters ?? 4;
+
+    if (remainingCredits > 0) {
+      const creditBasedEst = Math.min(
+        maxRealisticSemesters,
+        Math.max(minRealisticSemesters, Math.ceil(remainingCredits / 16)),
+      );
+      if (
+        backendEst >= minRealisticSemesters &&
+        backendEst <= maxRealisticSemesters &&
+        remainingCredits / backendEst >= 10
+      ) {
+        return backendEst;
+      }
+      return creditBasedEst;
+    }
+
+    return Math.min(
+      maxRealisticSemesters,
+      Math.max(minRealisticSemesters, backendEst),
+    );
+  }, [
+    context?.remaining_new_credits,
+    context?.estimated_remaining_semesters,
+    minRealisticSemesters,
+    maxRealisticSemesters,
+  ]);
 
   const targetDegreeGpa = customTargetGpa ?? smartDefaultGpa;
-  const remainingSemesters = customSemesters ?? defaultSemesters;
+  const remainingSemesters = Math.min(
+    maxRealisticSemesters,
+    Math.max(minRealisticSemesters, customSemesters ?? defaultSemesters),
+  );
 
   const targetMeta = useMemo(
     () =>
@@ -358,7 +432,7 @@ export const StudentWhatIfPage = () => {
   // Tab 1 API fetch: POST /predictions/student/what-if/recommend
   const runRecommend = useCallback(
     async (goal: number, semesters: number) => {
-      if (!studentId || !context?.is_eligible) return;
+      if (!studentId || !context?.is_eligible || isGraduated) return;
 
       recommendAbortRef.current?.abort();
       const controller = new AbortController();
@@ -401,12 +475,12 @@ export const StudentWhatIfPage = () => {
         }
       }
     },
-    [studentId, context?.is_eligible],
+    [studentId, context?.is_eligible, isGraduated],
   );
 
   // Auto-run Recommend when Tab 1 is active and goal/semesters change (250ms debounce)
   useEffect(() => {
-    if (!context?.is_eligible || activeTab !== "recommend") return;
+    if (isGraduated || !context?.is_eligible || activeTab !== "recommend") return;
 
     const timer = window.setTimeout(() => {
       void runRecommend(targetDegreeGpa, remainingSemesters);
@@ -416,6 +490,7 @@ export const StudentWhatIfPage = () => {
       window.clearTimeout(timer);
     };
   }, [
+    isGraduated,
     context?.is_eligible,
     activeTab,
     targetDegreeGpa,
@@ -432,7 +507,7 @@ export const StudentWhatIfPage = () => {
       expectedGpa: number | null;
       paramKey: string;
     }) => {
-      if (!studentId || !context?.is_eligible) return;
+      if (!studentId || !context?.is_eligible || isGraduated) return;
 
       simulateAbortRef.current?.abort();
       const controller = new AbortController();
@@ -475,7 +550,7 @@ export const StudentWhatIfPage = () => {
         }
       }
     },
-    [studentId, context?.is_eligible],
+    [studentId, context?.is_eligible, isGraduated],
   );
 
   const sandboxParamKey = useMemo(
@@ -496,7 +571,7 @@ export const StudentWhatIfPage = () => {
 
   // Auto-simulate when in Tab 2 and params differ from last simulated state (300ms debounce)
   useEffect(() => {
-    if (!context?.is_eligible || activeTab !== "sandbox") return;
+    if (isGraduated || !context?.is_eligible || activeTab !== "sandbox") return;
 
     if (skipNextSandboxSimulateRef.current) {
       skipNextSandboxSimulateRef.current = false;
@@ -522,6 +597,7 @@ export const StudentWhatIfPage = () => {
       window.clearTimeout(timer);
     };
   }, [
+    isGraduated,
     context?.is_eligible,
     activeTab,
     sandboxParamKey,
@@ -803,8 +879,31 @@ export const StudentWhatIfPage = () => {
           <h1 className="font-heading text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
             Lộ trình Tốt nghiệp
           </h1>
-          {isLoadingContext ? (
+          {isCheckingEligibility ? (
             <Skeleton className="h-4 w-72 bg-slate-100" />
+          ) : isGraduated ? (
+            <p className="text-sm text-slate-600 tabular-nums">
+              {(cumulativeGpa !== null || context?.current_cpa !== undefined) && (
+                <>
+                  CPA tốt nghiệp:{" "}
+                  <strong className="font-bold text-slate-900">
+                    {(cumulativeGpa ?? context?.current_cpa ?? 0).toFixed(2)}
+                  </strong>{" "}
+                  ·{" "}
+                </>
+              )}
+              {(totalPassedCredits !== null ||
+                context?.total_passed_credits !== undefined) && (
+                <>
+                  Đã tích lũy{" "}
+                  <strong className="font-semibold text-slate-900">
+                    {totalPassedCredits ?? context?.total_passed_credits ?? 0} TC
+                  </strong>{" "}
+                  ·{" "}
+                </>
+              )}
+              Đã tốt nghiệp{graduateSemester ? ` (${graduateSemester})` : ""}
+            </p>
           ) : context && context.is_eligible ? (
             <p className="text-sm text-slate-600 tabular-nums">
               CPA hiện tại:{" "}
@@ -831,7 +930,7 @@ export const StudentWhatIfPage = () => {
         </header>
 
         {/* Loading State */}
-        {isLoadingContext ? (
+        {isCheckingEligibility ? (
           <div className="space-y-5">
             <Skeleton className="h-9 w-64 rounded-lg bg-slate-100" />
             <div className="space-y-4">
@@ -839,6 +938,17 @@ export const StudentWhatIfPage = () => {
               <Skeleton className="h-72 w-full rounded-xl bg-slate-100" />
             </div>
           </div>
+        ) : isGraduated ? (
+          /* Graduated Notice */
+          <GraduatedFeatureNotice
+            featureName="Lộ trình Tốt nghiệp"
+            description="Bạn đã hoàn thành chương trình đào tạo và đủ điều kiện tốt nghiệp. Tính năng gợi ý lộ trình đạt mục tiêu CPA và mô phỏng học cải thiện không còn khả dụng."
+            graduateSemester={graduateSemester}
+            cumulativeGpa={cumulativeGpa ?? context?.current_cpa ?? null}
+            passedCredits={
+              totalPassedCredits ?? context?.total_passed_credits ?? null
+            }
+          />
         ) : isContextError ? (
           /* Error State */
           <Card className="border-rose-200 bg-rose-50/70 shadow-xs">
@@ -972,7 +1082,7 @@ export const StudentWhatIfPage = () => {
                         <SelectValue>{`${remainingSemesters} kỳ`}</SelectValue>
                       </SelectTrigger>
                       <SelectContent align="start">
-                        {SEMESTER_OPTIONS.map((sem) => (
+                        {semesterOptions.map((sem) => (
                           <SelectItem
                             key={sem}
                             value={String(sem)}
@@ -1424,7 +1534,7 @@ export const StudentWhatIfPage = () => {
                       <SelectValue>{`${remainingSemesters} kỳ`}</SelectValue>
                     </SelectTrigger>
                     <SelectContent align="start">
-                      {SEMESTER_OPTIONS.map((sem) => (
+                      {semesterOptions.map((sem) => (
                         <SelectItem
                           key={sem}
                           value={String(sem)}

@@ -28,36 +28,15 @@ import {
 import { useEffect } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
-import { z } from "zod";
 import {
   useStudentDetail,
   useUpdateStudentAccount,
 } from "../api/student-api";
-
-const studentProfileSchema = z
-  .object({
-    name: z
-      .string()
-      .trim()
-      .min(2, "Họ và tên cần ít nhất 2 ký tự")
-      .max(100, "Họ và tên tối đa 100 ký tự"),
-    password: z
-      .string()
-      .refine(
-        (val) => val.length === 0 || val.length >= 6,
-        "Mật khẩu mới cần tối thiểu 6 ký tự",
-      ),
-    confirmPassword: z.string(),
-  })
-  .refine(
-    (data) => !data.password || data.password === data.confirmPassword,
-    {
-      message: "Mật khẩu xác nhận không khớp",
-      path: ["confirmPassword"],
-    },
-  );
-
-type StudentProfileFormValues = z.infer<typeof studentProfileSchema>;
+import { useStudentGraduationStatus } from "../hooks/use-student-graduation-status";
+import {
+  studentProfileSchema,
+  type StudentProfileFormValues,
+} from "../schemas/student-schemas";
 
 export const StudentSettingsPage = () => {
   const { data: user, isLoading: isLoadingUser } = useAuthUser();
@@ -69,6 +48,8 @@ export const StudentSettingsPage = () => {
     refetch: refetchDetail,
   } = useStudentDetail(studentId);
   const updateAccountMutation = useUpdateStudentAccount();
+  const { isGraduated, isGraduationResolved, graduateSemester } =
+    useStudentGraduationStatus(studentId);
 
   const form = useForm<StudentProfileFormValues>({
     resolver: zodResolver(studentProfileSchema),
@@ -400,16 +381,36 @@ export const StudentSettingsPage = () => {
               </div>
 
               <div className="px-5 py-4">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-800">
-                  <CheckCircle2
-                    className="h-4 w-4 text-emerald-600"
-                    aria-hidden="true"
-                  />
-                  <span>Tài khoản đang hoạt động</span>
-                </div>
-                <p className="mt-1 text-xs text-slate-500 tabular-nums">
-                  Vai trò: Sinh viên · MSSV {user?.user_code || "—"}
-                </p>
+                {isGraduationResolved && isGraduated ? (
+                  <>
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-800">
+                      <GraduationCap
+                        className="h-4 w-4 text-emerald-600"
+                        aria-hidden="true"
+                      />
+                      <span>
+                        Đã tốt nghiệp
+                        {graduateSemester ? ` (${graduateSemester})` : ""}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-xs text-slate-500 tabular-nums">
+                      Đã hoàn thành chương trình · MSSV {user?.user_code || "—"}
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-800">
+                      <CheckCircle2
+                        className="h-4 w-4 text-emerald-600"
+                        aria-hidden="true"
+                      />
+                      <span>Tài khoản đang hoạt động</span>
+                    </div>
+                    <p className="mt-1 text-xs text-slate-500 tabular-nums">
+                      Vai trò: Sinh viên · MSSV {user?.user_code || "—"}
+                    </p>
+                  </>
+                )}
               </div>
             </CardContent>
           </Card>
