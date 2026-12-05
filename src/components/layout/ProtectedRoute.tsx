@@ -1,39 +1,41 @@
-import { useEffect } from "react"
-import { Navigate, Outlet, useLocation } from "react-router-dom"
-import { useAuthUser, ROLE_DEFAULT_REDIRECT } from "@/features/auth"
-import type { UserRole } from "@/types"
-import { Skeleton } from "@/components/ui/skeleton"
-import { Button } from "@/components/ui/button"
+import { useEffect } from "react";
+import { Navigate, Outlet, useLocation } from "react-router-dom";
+import { useAuthUser, ROLE_DEFAULT_REDIRECT } from "@/features/auth";
+import {
+  logoutSession,
+  retryAuthBootstrap,
+  useAuthBootstrapStatus,
+} from "@/lib/api-client";
+import { useAccessToken } from "@/lib/token-store";
+import type { UserRole } from "@/types";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Button } from "@/components/ui/button";
 
 interface ProtectedRouteProps {
-  allowedRoles?: UserRole[]
+  allowedRoles?: UserRole[];
 }
 
 function getHttpStatus(error: unknown): number | undefined {
   if (typeof error === "object" && error !== null && "response" in error) {
-    return (error as { response?: { status?: number } }).response?.status
+    return (error as { response?: { status?: number } }).response?.status;
   }
-  return undefined
+  return undefined;
 }
 
 export const ProtectedRoute = ({ allowedRoles }: ProtectedRouteProps) => {
-  const location = useLocation()
-  const hasToken = Boolean(localStorage.getItem("access_token"))
-  const { data: user, isLoading, isError, error, refetch } = useAuthUser()
-  const isInactive = Boolean(user && user.is_active === false)
+  const location = useLocation();
+  const bootstrapStatus = useAuthBootstrapStatus();
+  const accessToken = useAccessToken();
+  const { data: user, isLoading, isError, error, refetch } = useAuthUser();
+  const isInactive = Boolean(user && user.is_active === false);
 
   useEffect(() => {
     if (isInactive) {
-      localStorage.removeItem("access_token")
-      localStorage.removeItem("refresh_token")
+      void logoutSession();
     }
-  }, [isInactive])
+  }, [isInactive]);
 
-  if (!hasToken) {
-    return <Navigate to="/login" state={{ from: location }} replace />
-  }
-
-  if (isLoading) {
+  if (bootstrapStatus === "pending" || (Boolean(accessToken) && isLoading)) {
     return (
       <div className="flex h-screen w-full items-center justify-center p-8">
         <div className="w-full max-w-md space-y-4">
@@ -41,13 +43,37 @@ export const ProtectedRoute = ({ allowedRoles }: ProtectedRouteProps) => {
           <Skeleton className="h-32 w-full" />
         </div>
       </div>
-    )
+    );
+  }
+
+  if (bootstrapStatus === "error") {
+    return (
+      <div className="flex h-screen flex-col items-center justify-center gap-3 bg-slate-50 p-6 text-center">
+        <h2 className="text-base font-bold text-slate-900">
+          Không thể kết nối máy chủ xác thực
+        </h2>
+        <p className="max-w-sm text-xs text-slate-600">
+          Vui lòng kiểm tra kết nối mạng hoặc thử tải lại phiên đăng nhập.
+        </p>
+        <Button
+          size="sm"
+          onClick={() => void retryAuthBootstrap()}
+          className="cursor-pointer bg-primary text-xs font-semibold text-primary-foreground hover:bg-brand-blue-hover"
+        >
+          Thử lại
+        </Button>
+      </div>
+    );
+  }
+
+  if (!accessToken) {
+    return <Navigate to="/login" state={{ from: location }} replace />;
   }
 
   if (isError) {
-    const status = getHttpStatus(error)
+    const status = getHttpStatus(error);
     if (status === 401 || status === 403) {
-      return <Navigate to="/login" state={{ from: location }} replace />
+      return <Navigate to="/login" state={{ from: location }} replace />;
     }
     return (
       <div className="flex h-screen flex-col items-center justify-center gap-3 bg-slate-50 p-6 text-center">
@@ -65,31 +91,32 @@ export const ProtectedRoute = ({ allowedRoles }: ProtectedRouteProps) => {
           Thử lại
         </Button>
       </div>
-    )
+    );
   }
 
   if (!user || isInactive) {
-    return <Navigate to="/login" state={{ from: location }} replace />
+    return <Navigate to="/login" state={{ from: location }} replace />;
   }
 
   if (allowedRoles && !allowedRoles.includes(user.role)) {
-    return <Navigate to="/403" replace />
+    return <Navigate to="/403" replace />;
   }
 
-  return <Outlet />
-}
+  return <Outlet />;
+};
 
 export const GuestRoute = () => {
-  const hasToken = Boolean(localStorage.getItem("access_token"))
-  const { data: user, isLoading } = useAuthUser()
+  const bootstrapStatus = useAuthBootstrapStatus();
+  const accessToken = useAccessToken();
+  const { data: user, isLoading } = useAuthUser();
 
-  if (hasToken && isLoading) {
-    return null
+  if (bootstrapStatus === "pending" || (Boolean(accessToken) && isLoading)) {
+    return null;
   }
 
   if (user) {
-    return <Navigate to={ROLE_DEFAULT_REDIRECT[user.role]} replace />
+    return <Navigate to={ROLE_DEFAULT_REDIRECT[user.role]} replace />;
   }
 
-  return <Outlet />
-}
+  return <Outlet />;
+};

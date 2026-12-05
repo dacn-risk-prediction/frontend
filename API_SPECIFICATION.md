@@ -1,4 +1,3 @@
-
 # API Specification & Frontend Integration Guide
 
 > **System**: Student Academic Performance & Dropout Early Warning System (*Hệ thống Cảnh báo Rủi ro ĐACN*)
@@ -51,13 +50,13 @@ The system utilizes **JWT (JSON Web Token)** authentication with token separatio
 
 ### Token Types & Storage
 
-| Token Type              | Lifespan             | Recommended Storage                     | Purpose                                                  |
-| ----------------------- | -------------------- | --------------------------------------- | -------------------------------------------------------- |
-| **Access Token**  | Short-lived (30 min) | Memory / State / Cookie                 | Sent in `Authorization` header for protected endpoints |
-| **Refresh Token** | Long-lived (7 days)  | `localStorage` or `HttpOnly Cookie` | Used to obtain a fresh access token without re-login     |
+| Token Type              | Lifespan             | Storage Mechanism                              | Purpose                                                                |
+| ----------------------- | -------------------- | ---------------------------------------------- | ---------------------------------------------------------------------- |
+| **Access Token**  | Short-lived (15 min) | **In-Memory RAM only** (never `localStorage`)  | Sent in `Authorization: Bearer <token>` header for protected endpoints |
+| **Refresh Token** | Long-lived (7 days)  | **`HttpOnly; Secure; SameSite=Lax` Cookie** (`Path=/api/v1/auth`) | Managed by browser only; single-use rotation + DB reuse detection |
 
 > [!IMPORTANT]
-> **Allowlist RBAC**: Only `POST /api/v1/auth/login`, `POST /api/v1/auth/refresh`, and `GET /health` are public. Every endpoint under `/api/v1/*` requires a valid Bearer Access Token and enforces strict role + resource-ownership checks (`student` self-only, `lecturer` teaching-scope only, `admin` full access).
+> **Allowlist RBAC & CSRF**: Only `POST /api/v1/auth/login`, `POST /api/v1/auth/refresh`, `POST /api/v1/auth/logout`, and `GET /health` do not require a Bearer Access Token. Cookie-authenticated endpoints (`/auth/refresh`, `/auth/logout`) require the custom CSRF header `X-Requested-With: XMLHttpRequest` and validate `Origin` against `BACKEND_CORS_ORIGINS`. Every other endpoint under `/api/v1/*` requires a valid Bearer Access Token and enforces strict role + resource-ownership checks (`student` self-only, `lecturer` teaching-scope only, `admin` full access).
 
 ### Authorization Header
 
@@ -79,33 +78,51 @@ Authorization: Bearer <access_token>
 
 ### Standard HTTP Status Codes
 
-| Status                                  | Meaning           | Scenario                                                        |
-| --------------------------------------- | ----------------- | --------------------------------------------------------------- |
-| **`200 OK`**                    | Success           | Request succeeded and returned data                             |
-| **`201 Created`**               | Created           | Resource successfully created (POST)                            |
-| **`204 No Content`**            | Deleted           | Resource successfully deleted (DELETE)                          |
-| **`400 Bad Request`**           | Client Error      | Malformed business logic or invalid request data                |
-| **`401 Unauthorized`**          | Auth Error        | Missing token, invalid token, or expired credentials            |
-| **`403 Forbidden`**             | Permission Denied | Authenticated user lacks the required role                      |
-| **`404 Not Found`**             | Resource Missing  | Entity with requested ID does not exist                         |
-| **`409 Conflict`**              | Duplicate Key     | Email, user code, or unique identifier already exists           |
-| **`422 Unprocessable Content`** | Validation Error  | Pydantic schema validation failed (wrong types, missing fields) |
-| **`429 Too Many Requests`**     | Rate Limited      | Sliding-window rate limit exceeded (Login, Refresh, AI Refresh) |
-| **`503 Service Unavailable`**     | Upstream Down     | AI Model Service (`:8001`) is unreachable or timed out          |
+| Status                                  | Meaning           | Scenario                                                                                                           |
+| --------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------ |
+| **`200 OK`**                    | Success           | Request succeeded and returned data                                                                                |
+| **`201 Created`**               | Created           | Resource successfully created (POST)                                                                               |
+| **`204 No Content`**            | Deleted           | Resource successfully deleted (DELETE)                                                                             |
+| **`400 Bad Request`**           | Client Error      | Malformed business logic or invalid domain rule (`BUSINESS_RULE_VIOLATION`)                                        |
+| **`401 Unauthorized`**          | Auth Error        | Missing token, invalid token, or expired credentials                                                               |
+| **`403 Forbidden`**             | Permission Denied | Authenticated user lacks required role or resource ownership (`FORBIDDEN`)                                         |
+| **`404 Not Found`**             | Resource Missing  | Entity with requested ID does not exist (`ENTITY_NOT_FOUND`)                                                       |
+| **`409 Conflict`**              | Conflict          | Duplicate key (`ENTITY_ALREADY_EXISTS`), DB constraint (`DATABASE_INTEGRITY_ERROR`), or invalid state transition   |
+| **`422 Unprocessable Content`** | Validation Error  | Pydantic schema validation failed (`VALIDATION_ERROR`)                                                             |
+| **`429 Too Many Requests`**     | Rate Limited      | Sliding-window rate limit exceeded (Login, Refresh, AI Force Refresh)                                              |
+| **`500 Internal Server Error`** | Server Error      | Unhandled backend exception (`INTERNAL_SERVER_ERROR`)                                                              |
+| **`502 Bad Gateway`**           | Upstream Error    | AI Model Service returned an unexpected HTTP error (`5xx`, `401`, `403` mapped to `UPSTREAM_MODEL_ERROR`)           |
+| **`503 Service Unavailable`**     | Upstream Down     | AI Model Service (`:8001`) is unreachable, timed out, or models not loaded (`EXTERNAL_SERVICE_UNAVAILABLE`)        |
 
 ### Error Response Schemas
 
-#### Standard Business Error (`400`, `401`, `403`, `404`, `409`, `429`)
+All error responses from global exception handlers (`app/core/exceptions.py`) preserve top-level `detail` for backward compatibility while attaching a structured `error` envelope (`code`, `message`, `status`, `path`, `timestamp`, `details`).
+
+#### Standard Business & Domain Error (`400`, `401`, `403`, `404`, `409`, `429`, `502`, `503`)
 
 ```json
 {
-  "detail": "Incorrect email or password"
+  "detail": "Student '2617037' not found",
+  "error": {
+    "code": "ENTITY_NOT_FOUND",
+    "message": "Student '2617037' not found",
+    "status": 404,
+    "path": "/api/v1/students/2617037",
+    "timestamp": "2026-12-03T03:00:00.000000+00:00",
+    "details": null
+  }
 }
 ```
 
+Common machine-readable `error.code` values:
+- `UNAUTHORIZED` (`401`), `FORBIDDEN` (`403`), `BUSINESS_RULE_VIOLATION` (`400`)
+- `ENTITY_NOT_FOUND` (`404`), `ENTITY_ALREADY_EXISTS` (`409`), `DATABASE_INTEGRITY_ERROR` (`409`), `INVALID_APPOINTMENT_STATE` (`409`)
+- `VALIDATION_ERROR` (`422`), `RATE_LIMIT_EXCEEDED` (`429`)
+- `UPSTREAM_MODEL_ERROR` (`502`, or `400`/`422` forwarded from Model Service), `EXTERNAL_SERVICE_UNAVAILABLE` (`503`), `INTERNAL_SERVER_ERROR` (`500`)
+
 #### Validation Error (`422 Unprocessable Content`)
 
-Returned when payload fails validation (e.g. invalid email format, missing required body field):
+Returned when payload fails Pydantic validation (e.g. invalid email format, missing required body field):
 
 ```json
 {
@@ -116,7 +133,21 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
       "msg": "Field required",
       "input": {}
     }
-  ]
+  ],
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "Request validation failed",
+    "status": 422,
+    "path": "/api/v1/users/",
+    "timestamp": "2026-12-03T03:00:00.000000+00:00",
+    "details": [
+      {
+        "field": "body.email",
+        "message": "Field required",
+        "type": "missing"
+      }
+    ]
+  }
 }
 ```
 
@@ -132,7 +163,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 
 - **Endpoint**: `POST /api/v1/auth/login`
 - **Auth Required**: No
-- **Headers**: `Content-Type: application/json`
+- **Headers**: `Content-Type: application/json` (Frontend) or `application/x-www-form-urlencoded` (Swagger OAuth2 Authorize)
 - **Request Body**:
 
   ```json
@@ -142,41 +173,69 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
   }
   ```
 
-  > [!WARNING]
-  > Must be sent as JSON body with `email` (not `username`) and `password`. Do not send as `application/x-www-form-urlencoded`.
+  > [!NOTE]
+  > Frontend clients should send JSON with `email` and `password`. For Swagger UI OAuth2 convenience, `application/x-www-form-urlencoded` with `username` (or `email`) and `password` is also accepted.
   >
 - **Response (`200 OK`)**:
 
+  Sets `Set-Cookie: refresh_token=<jwt>; HttpOnly; Secure; SameSite=Lax; Path=/api/v1/auth; Max-Age=604800` and returns only the short-lived access token in JSON:
+
   ```json
   {
     "access_token": "eyJhbGciOiJIUzI1NiIsIn...",
-    "refresh_token": "eyJhbGciOiJIUzI1NiIsIn...",
-    "token_type": "bearer"
+    "token_type": "bearer",
+    "expires_in": 900
   }
   ```
-- **Error Codes**: `401 Unauthorized` (incorrect credentials), `422 Unprocessable Content` (invalid email/missing body), `429 Too Many Requests` (rate limit: 10 requests / 60s per IP).
+- **Error Codes**: `401 Unauthorized` (incorrect credentials), `422 Unprocessable Content` (invalid JSON, email, or missing body), `429 Too Many Requests` (rate limit: 10 requests / 60s per IP).
 
 ---
 
-#### 2. Rotate Refresh Token
+#### 2. Rotate Refresh Token (Silent Refresh)
 
 - **Endpoint**: `POST /api/v1/auth/refresh`
-- **Auth Required**: No
-- **Request Body**:
-  ```json
-  {
-    "refresh_token": "eyJhbGciOiJIUzI1NiIsIn..."
-  }
-  ```
+- **Auth Required**: `HttpOnly` cookie `refresh_token` (`withCredentials: true`, no JSON body)
+- **Required Headers**: `X-Requested-With: XMLHttpRequest` (CSRF protection)
+- **Behavior**: Enforces stateful single-use rotation in DB (`refresh_tokens`). Replaying an already-rotated or revoked refresh token immediately revokes the entire session `family_id`, clears the cookie, and returns `401 Unauthorized`.
 - **Response (`200 OK`)**:
+  Sets a rotated `Set-Cookie: refresh_token=<new_jwt>; ...` and returns:
   ```json
   {
     "access_token": "eyJhbGciOiJIUzI1NiIsIn...",
-    "refresh_token": "eyJhbGciOiJIUzI1NiIsIn...",
-    "token_type": "bearer"
+    "token_type": "bearer",
+    "expires_in": 900
   }
   ```
-- **Error Codes**: `401 Unauthorized` (expired or invalid refresh token), `429 Too Many Requests` (rate limit: 20 requests / 60s per IP).
+- **Error Codes**: `401 Unauthorized` (missing/expired/revoked/reused refresh cookie; server clears stale cookie), `403 Forbidden` (missing `X-Requested-With` or disallowed `Origin`), `429 Too Many Requests` (rate limit: 20 requests / 60s per IP).
+
+---
+
+#### 3. Logout Current Session
+
+- **Endpoint**: `POST /api/v1/auth/logout`
+- **Auth Required**: `HttpOnly` cookie `refresh_token` (`withCredentials: true`)
+- **Required Headers**: `X-Requested-With: XMLHttpRequest` (CSRF protection)
+- **Response (`200 OK`)**: Revokes the current session `family_id` in DB, clears the `HttpOnly` cookie, and returns:
+  ```json
+  {
+    "message": "Logged out successfully",
+    "revoked_sessions": null
+  }
+  ```
+
+---
+
+#### 4. Logout All Devices
+
+- **Endpoint**: `POST /api/v1/auth/logout-all`
+- **Auth Required**: Yes (`Bearer <access_token>`)
+- **Response (`200 OK`)**: Revokes every active refresh token family for the authenticated user across all devices and clears the current browser cookie:
+  ```json
+  {
+    "message": "Logged out from all sessions",
+    "revoked_sessions": 2
+  }
+  ```
 
 ---
 
@@ -1188,6 +1247,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
     }
   }
   ```
+- **Error Codes**: `403 Forbidden` (non-admin), `502 Bad Gateway` (`UPSTREAM_MODEL_ERROR`), `503 Service Unavailable` (`EXTERNAL_SERVICE_UNAVAILABLE` if `:8001/health` returns `503` or times out).
 
 ---
 
@@ -1364,7 +1424,6 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
         "top_shap_factors": [
           {
             "feature": "lab",
-            "value": 2.5,
             "shap_value": 0.42,
             "impact": "INCREASE_RISK",
             "description": "Điểm lab (2.5) thấp làm tăng nguy cơ rớt môn."
@@ -1378,7 +1437,8 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
   - `401 Unauthorized`: Token invalid or expired.
   - `403 Forbidden`: Authenticated user is a student, or a lecturer attempting to view a class they do not teach (`{"detail": "Access forbidden: lecturers can only access predictions for classes they teach"}`).
   - `404 Not Found`: Class ID not found in database or model cache (`{"detail": "Class 'HK261_CO1023_L99' not found in database"}`).
-  - `503 Service Unavailable`: AI Model Service is unreachable or timed out.
+  - `502 Bad Gateway`: Model Service returned an unexpected HTTP status (`UPSTREAM_MODEL_ERROR`).
+  - `503 Service Unavailable`: AI Model Service is unreachable or timed out (`EXTERNAL_SERVICE_UNAVAILABLE`).
 
 ---
 
@@ -1399,7 +1459,8 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
   }
   ```
 - **Response (`200 OK`)**: `CourseCounterfactualResponse`
-  - Returns `baseline`, minimal-effort feasible `plans`, exact `final_exam_targets`, Dual-XAI `recommendations` (`can_withdraw_hint` is automatically forced to `false` if the semester has no active withdraw deadline or the deadline has passed), and `top_shap_factors`, enriched with DB `course_name`, `credits`, `class_id`, `class_group`, `lecturer_name`.
+  - Returns `baseline`, minimal-effort feasible `plans`, exact `final_exam_targets`, Dual-XAI `recommendations` (`can_withdraw_hint` is automatically forced to `false` if the semester is inactive, has no active withdraw deadline, or the deadline has passed), and `top_shap_factors`, enriched with DB `course_name`, `credits`, `class_id`, `class_group`, `lecturer_name`.
+- **Error Codes**: `400 Bad Request` (student has already graduated via `CO4337`), `403 Forbidden`, `404 Not Found`, `502 Bad Gateway`, `503 Service Unavailable`.
 
 ---
 
@@ -1408,7 +1469,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 - **Endpoint**: `POST /api/v1/predictions/course/advise-ai`
 - **Auth Required**: Yes (`ROLE_STUDENT` own MSSV; `ROLE_LECTURER` teaching this student; or `ROLE_ADMIN`)
 - **Request Body**: `CourseAdviseAIRequest` (extends counterfactual payload with optional `"force_refresh": false`)
-- **Description**: Computes ground-truth counterfactual recourse from `:8001`, checks the `ai_advice_cache` table by SHA-256 input state hash, strips all PII before calling Gemini Interactions API (`gemini-3.5-flash-lite` with `thinking_level="minimal"` by default), and falls back safely to deterministic recommendations on missing API key, upstream `429`, or timeout (`HTTP 200` with `source: "fallback"`).
+- **Description**: Computes ground-truth counterfactual recourse from `:8001`, checks the `ai_advice_cache` table by SHA-256 input state hash (including `GEMINI_MODEL`, `GEMINI_THINKING_LEVEL`, and `SYSTEM_INSTRUCTION` digest so config/prompt changes invalidate old cache automatically), and strips all PII before calling Gemini Interactions API (`gemini-3.5-flash-lite` with `thinking_level="minimal"` by default). Supports round-robin multi-key failover (`GEMINI_API_KEY` comma-separated, retrying only `401`/`403`/`429`/`5xx` or network/timeout/parse errors, aborting rotation immediately on `400`, capped at 3 attempts and `max(GEMINI_TIMEOUT_SECONDS * 2.0, 10.0)` seconds). If cache persistence fails, still returns the live Gemini text (`source: "gemini"`, `cached_at: null`); if Gemini is unavailable, returns deterministic Vietnamese Markdown fallback (`HTTP 200` with `source: "fallback"`) using friendly Vietnamese score-component labels (`Quiz`, `Thực hành / Lab`, `Bài tập lớn`, `Giữa kỳ`, `Cuối kỳ`, `Cuối kỳ tối thiểu`).
 - **Rate Limit**: When `force_refresh: true`, limited to **3 requests per 300 seconds per user** (`429 Too Many Requests` when exceeded).
 - **Response (`200 OK`)**: `CourseAdviseAIResponse`
   ```json
@@ -1418,13 +1479,13 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
     "semester_code": "HK261",
     "target_goal": "GRADE_B",
     "scenario_code": "EARLY_WEAK_START_RECOVERABLE",
-    "advice_markdown": "- Tập trung cải thiện điểm **lab** lên **7.2**...\n- Mục tiêu cuối kỳ tối thiểu **6.9**...",
+    "advice_markdown": "- Tập trung cải thiện điểm **Thực hành / Lab** lên **7.2**...\n- Mục tiêu **Cuối kỳ tối thiểu** **6.9**...",
     "source": "gemini",
     "model_name": "gemini-3.5-flash-lite",
     "cached_at": "2026-11-25T09:50:00Z"
   }
   ```
-- **Error Codes**: `403 Forbidden`, `404 Not Found`, `429 Too Many Requests` (rate limit on `force_refresh: true`), `503 Service Unavailable`.
+- **Error Codes**: `400 Bad Request` (student has already graduated via `CO4337`), `403 Forbidden`, `404 Not Found`, `429 Too Many Requests` (rate limit on `force_refresh: true`), `502 Bad Gateway`, `503 Service Unavailable`.
 
 ---
 
@@ -1436,7 +1497,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
 - **Description**: Aggregates live transcript CPA (deduplicated per course and excluding `dropped`/`withdrawn`, ungraded `passed=None`, and exempted `final_score=12.0` from GPA/CPA while counting exempted credits in `total_passed_credits`), past retake credits, curriculum credit blocks, sorted improvable/completed courses, uncompleted course count, and optional baseline ML simulation (`course_improvements=[]`) if eligible.
 - **Response (`200 OK`)**: `StudentWhatIfContextResponse`
   - Returns `is_eligible: false` with a Vietnamese `ineligible_reason` and `baseline_simulation: null` cleanly (without throwing `400`) if the student has already graduated (`CO4337` passed) or has `accumulated_graded_credits == 0`.
-- **Error Codes**: `403 Forbidden`, `404 Not Found` (`Student '<student_id>' not found`), `503 Service Unavailable`.
+- **Error Codes**: `403 Forbidden`, `404 Not Found` (`Student '<student_id>' not found`), `502 Bad Gateway`, `503 Service Unavailable`.
 
 ---
 
@@ -1458,7 +1519,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
   ```
 - **Notes**: Backend loads live `current_cpa`, `accumulated_graded_credits`, `block_completed_credits`, `past_retake_credits`, and `uncompleted_courses` directly from DB (never trusts client CPA/credits), validates each `course_code` (not duplicated, not exempted `12.0`, already passed with grade, and `new_gpa4 > old_gpa4`), calls `:8001/predict/student/what-if`, and enriches `spillover_details` with `course_name`, `block_name_vi`, and `source_course_names`.
 - **Response (`200 OK`)**: `StudentWhatIfSimulateResponse`
-- **Error Codes**: `400 Bad Request` (ineligible student, uncompleted/exempted/duplicate course, or `new_gpa4 <= old_gpa4`), `403 Forbidden`, `404 Not Found`, `422 Unprocessable Content`, `503 Service Unavailable`.
+- **Error Codes**: `400 Bad Request` (ineligible student, uncompleted/exempted/duplicate course, or `new_gpa4 <= old_gpa4`), `403 Forbidden`, `404 Not Found`, `422 Unprocessable Content`, `502 Bad Gateway`, `503 Service Unavailable`.
 
 ---
 
@@ -1478,7 +1539,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
   }
   ```
 - **Response (`200 OK`)**: `StudentWhatIfRecommendResponse` (contains `desired_max_remaining_gpa`, DB-enriched `selected_courses`, and full enriched `simulation` with `spillover_details` + `ml_assessment`).
-- **Error Codes**: `400 Bad Request` (ineligible student), `403 Forbidden`, `404 Not Found`, `422 Unprocessable Content`, `503 Service Unavailable`.
+- **Error Codes**: `400 Bad Request` (ineligible student), `403 Forbidden`, `404 Not Found`, `422 Unprocessable Content`, `502 Bad Gateway`, `503 Service Unavailable`.
 
 ---
 
@@ -1596,7 +1657,7 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
     "lecturer_id": "GV00001"
   }
   ```
-- **Response (`201 Created` or `200 OK`)**: `AdvisingSessionResponse`
+- **Response (`201 Created`)**: `AdvisingSessionResponse`
 
 ---
 
@@ -1689,9 +1750,9 @@ Returned when payload fails validation (e.g. invalid email format, missing requi
   ```
 - **Response (`200 OK`)**: `AdvisingAppointmentResponse`
 - **State Machine & Error Codes**:
-  - `400 Bad Request`: Cannot revert an appointment back to `PENDING`.
+  - `400 Bad Request`: Cannot revert an appointment back to `PENDING` (`BUSINESS_RULE_VIOLATION`).
   - `403 Forbidden`: Appointment creator cannot self-confirm their own appointment (`CONFIRMED`); students can only transition to `CONFIRMED` or `CANCELLED`.
-  - `409 Conflict`: Invalid transition (already confirmed, already `CANCELLED` or `COMPLETED`, or trying to mark `COMPLETED` before `CONFIRMED`).
+  - `409 Conflict`: Invalid transition (`INVALID_APPOINTMENT_STATE` — already confirmed, already `CANCELLED` or `COMPLETED`, or trying to mark `COMPLETED` before `CONFIRMED`).
 
 ---
 
@@ -1752,21 +1813,45 @@ Save the following definitions into `src/types/api.ts` in your frontend project:
 
 ```typescript
 // ==========================================
+// Standardized Error Response Types
+// ==========================================
+export interface ApiValidationFieldError {
+  field: string;
+  message: string;
+  type: string;
+}
+
+export interface ApiErrorEnvelope {
+  code: string;
+  message: string;
+  status: number;
+  path: string;
+  timestamp: string;
+  details: ApiValidationFieldError[] | Record<string, any> | null;
+}
+
+export interface ApiErrorResponse {
+  detail: string | Array<Record<string, any>>;
+  error: ApiErrorEnvelope;
+}
+
+// ==========================================
 // Authentication Types
 // ==========================================
 export interface TokenResponse {
   access_token: string;
-  refresh_token: string;
   token_type: string;
+  expires_in: number;
+}
+
+export interface LogoutResponse {
+  message: string;
+  revoked_sessions?: number | null;
 }
 
 export interface LoginPayload {
   email: string;
   password: string;
-}
-
-export interface RefreshTokenPayload {
-  refresh_token: string;
 }
 
 // ==========================================
@@ -2635,111 +2720,154 @@ export interface MarkReadResponse {
 
 ---
 
-## 6. Axios API Client Example with Token Refresh
+## 6. Frontend Auth Architecture (In-Memory Access Token + HttpOnly Refresh Cookie)
 
-Here is a drop-in Axios setup with interceptors that automatically attach the bearer token and rotate expired tokens:
+No tokens are ever stored in `localStorage` or `sessionStorage`.
+
+### Option A Proxy Setup (Vercel Rewrite + Vite Dev Proxy)
+
+Proxy only `/api/v1/auth/*` through the Frontend origin so the `HttpOnly` refresh cookie is **First-Party (`SameSite=Lax`)** and works across Chrome, Safari, iOS, and Incognito, while heavy ML/AI endpoints call Render directly with the in-memory Bearer token:
+
+```json
+// vercel.json (Frontend repo root)
+{
+  "rewrites": [
+    {
+      "source": "/api/v1/auth/:path*",
+      "destination": "https://backend-tfin.onrender.com/api/v1/auth/:path*"
+    }
+  ]
+}
+```
+
+```typescript
+// vite.config.ts (local dev proxy)
+export default defineConfig({
+  server: {
+    proxy: {
+      '/api/v1/auth': {
+        target: 'http://localhost:8000',
+        changeOrigin: true,
+      },
+    },
+  },
+});
+```
+
+### In-Memory Token Store & Axios Client
+
+```typescript
+// src/services/tokenStore.ts (RAM only — never persisted to localStorage)
+let accessToken: string | null = null;
+
+export const getAccessToken = (): string | null => accessToken;
+export const setAccessToken = (token: string | null): void => {
+  accessToken = token;
+};
+export const clearAccessToken = (): void => {
+  accessToken = null;
+};
+```
 
 ```typescript
 // src/services/apiClient.ts
 import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
-import type { TokenResponse } from '../types/api';
+import type { LogoutResponse, TokenResponse } from '../types/api';
+import { clearAccessToken, getAccessToken, setAccessToken } from './tokenStore';
 
-const BASE_URL = 'http://localhost:8000/api/v1';
+// Heavy APIs call Render directly with Bearer token; auth calls go through same-origin rewrite
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api/v1';
+const AUTH_BASE_URL = '/api/v1/auth';
+
+export const authClient = axios.create({
+  baseURL: AUTH_BASE_URL,
+  withCredentials: true,
+  headers: {
+    'Content-Type': 'application/json',
+    'X-Requested-With': 'XMLHttpRequest',
+  },
+});
 
 export const apiClient = axios.create({
-  baseURL: BASE_URL,
+  baseURL: API_BASE_URL,
   headers: {
     'Content-Type': 'application/json',
   },
 });
 
-// Request Interceptor: Attach Access Token
+// Multi-tab logout synchronization
+const authChannel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('auth') : null;
+authChannel?.addEventListener('message', (event) => {
+  if (event.data === 'LOGOUT') {
+    clearAccessToken();
+    window.location.href = '/login';
+  }
+});
+
+// Singleton refresh promise prevents duplicate rotation races (including React StrictMode double-mount)
+let refreshPromise: Promise<string> | null = null;
+
+export async function silentRefresh(): Promise<string> {
+  if (!refreshPromise) {
+    refreshPromise = authClient
+      .post<TokenResponse>('/refresh')
+      .then(({ data }) => {
+        setAccessToken(data.access_token);
+        return data.access_token;
+      })
+      .finally(() => {
+        refreshPromise = null;
+      });
+  }
+  return refreshPromise;
+}
+
+export async function logout(): Promise<void> {
+  try {
+    await authClient.post<LogoutResponse>('/logout');
+  } finally {
+    clearAccessToken();
+    authChannel?.postMessage('LOGOUT');
+  }
+}
+
+// Request Interceptor: Attach in-memory Access Token
 apiClient.interceptors.request.use(
   (config: InternalAxiosRequestConfig) => {
-    const accessToken = localStorage.getItem('access_token');
-    if (accessToken && config.headers) {
-      config.headers.Authorization = `Bearer ${accessToken}`;
+    const token = getAccessToken();
+    if (token && config.headers) {
+      config.headers.Authorization = `Bearer ${token}`;
     }
     return config;
   },
   (error) => Promise.reject(error)
 );
 
-// Response Interceptor: Handle 401 & Auto-Refresh Token
-let isRefreshing = false;
-let failedQueue: Array<{
-  resolve: (value?: unknown) => void;
-  reject: (reason?: unknown) => void;
-}> = [];
-
-const processQueue = (error: AxiosError | null, token: string | null = null) => {
-  failedQueue.forEach((promise) => {
-    if (error) {
-      promise.reject(error);
-    } else {
-      promise.resolve(token);
-    }
-  });
-  failedQueue = [];
-};
-
+// Response Interceptor: Handle 401 via singleton silentRefresh()
 apiClient.interceptors.response.use(
   (response) => response,
   async (error: AxiosError) => {
     const originalRequest = error.config as InternalAxiosRequestConfig & { _retry?: boolean };
 
-    // Avoid infinite loop on auth endpoints
     if (
       error.response?.status === 401 &&
+      originalRequest &&
       !originalRequest._retry &&
       !originalRequest.url?.includes('/auth/login') &&
-      !originalRequest.url?.includes('/auth/refresh')
+      !originalRequest.url?.includes('/auth/refresh') &&
+      !originalRequest.url?.includes('/auth/logout')
     ) {
-      if (isRefreshing) {
-        return new Promise((resolve, reject) => {
-          failedQueue.push({ resolve, reject });
-        })
-          .then((token) => {
-            if (originalRequest.headers) {
-              originalRequest.headers.Authorization = `Bearer ${token}`;
-            }
-            return apiClient(originalRequest);
-          })
-          .catch((err) => Promise.reject(err));
-      }
-
       originalRequest._retry = true;
-      isRefreshing = true;
-
-      const refreshToken = localStorage.getItem('refresh_token');
-      if (!refreshToken) {
-        localStorage.clear();
-        window.location.href = '/login';
-        return Promise.reject(error);
-      }
-
       try {
-        const { data } = await axios.post<TokenResponse>(`${BASE_URL}/auth/refresh`, {
-          refresh_token: refreshToken,
-        });
-
-        localStorage.setItem('access_token', data.access_token);
-        localStorage.setItem('refresh_token', data.refresh_token);
-
-        apiClient.defaults.headers.common.Authorization = `Bearer ${data.access_token}`;
+        const newToken = await silentRefresh();
         if (originalRequest.headers) {
-          originalRequest.headers.Authorization = `Bearer ${data.access_token}`;
+          originalRequest.headers.Authorization = `Bearer ${newToken}`;
         }
-
-        processQueue(null, data.access_token);
         return apiClient(originalRequest);
       } catch (refreshError) {
-        processQueue(refreshError as AxiosError, null);
-        localStorage.clear();
+        clearAccessToken();
         window.location.href = '/login';
         return Promise.reject(refreshError);
-      } finally {
-        isRefreshing = false;
       }
     }
 

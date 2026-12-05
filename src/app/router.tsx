@@ -4,6 +4,8 @@ import { StudentLayout } from "@/components/layout/StudentLayout"
 import { LecturerLayout } from "@/components/layout/LecturerLayout"
 import { AdminLayout } from "@/components/layout/AdminLayout"
 import { LoginForm, useAuthUser, ROLE_DEFAULT_REDIRECT } from "@/features/auth"
+import { useAuthBootstrapStatus } from "@/lib/api-client"
+import { useAccessToken } from "@/lib/token-store"
 import {
   AdminDashboardPage,
   AdminUsersPage,
@@ -27,8 +29,13 @@ import {
 } from "@/features/lecturers"
 
 const RootRedirect = () => {
+  const bootstrapStatus = useAuthBootstrapStatus()
+  const accessToken = useAccessToken()
   const { data: user, isLoading } = useAuthUser()
-  if (isLoading) return null
+
+  if (bootstrapStatus === "pending" || (Boolean(accessToken) && isLoading)) {
+    return null
+  }
   if (!user) return <Navigate to="/login" replace />
   return <Navigate to={ROLE_DEFAULT_REDIRECT[user.role]} replace />
 }

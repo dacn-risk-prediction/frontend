@@ -1,143 +1,256 @@
-import axios, { AxiosError, type InternalAxiosRequestConfig } from "axios"
+import axios, {
+  AxiosError,
+  isAxiosError,
+  type InternalAxiosRequestConfig,
+} from "axios";
+import { useSyncExternalStore } from "react";
+import type { LogoutResponse, TokenResponse } from "@/types";
+import {
+  clearAccessToken,
+  clearLegacyLocalStorageTokens,
+  getAccessToken,
+  setAccessToken,
+} from "./token-store";
 
-// Extend request config to track retry attempts
 interface CustomAxiosRequestConfig extends InternalAxiosRequestConfig {
-  _retry?: boolean
+  _retry?: boolean;
 }
 
-// Create the centralized networking instance
+export type AuthBootstrapStatus = "pending" | "ready" | "error";
+
+// Heavy domain/ML endpoints call backend directly with in-memory Bearer token
+const API_BASE_URL =
+  import.meta.env.VITE_API_BASE_URL || "http://localhost:8000/api/v1";
+// Auth calls go through same-origin Vercel Rewrite / Vite Dev Proxy so HttpOnly refresh cookie stays First-Party
+const AUTH_BASE_URL = "/api/v1/auth";
+
+export const authClient = axios.create({
+  baseURL: AUTH_BASE_URL,
+  withCredentials: true,
+  headers: {
+    "Content-Type": "application/json",
+    "X-Requested-With": "XMLHttpRequest",
+  },
+});
+
 export const apiClient = axios.create({
-  baseURL: import.meta.env.VITE_API_BASE_URL || "http://localhost:8000/api/v1",
+  baseURL: API_BASE_URL,
   headers: {
     "Content-Type": "application/json",
   },
-  withCredentials: true,
-})
+});
 
 // ==========================================
-// 1. Request Interceptor: Attach Access Token
+// Bootstrap Status Store (Idempotent F5 Hydration)
+// ==========================================
+let bootstrapStatus: AuthBootstrapStatus = "pending";
+const bootstrapListeners = new Set<() => void>();
+
+function setBootstrapStatus(nextStatus: AuthBootstrapStatus): void {
+  if (bootstrapStatus === nextStatus) return;
+  bootstrapStatus = nextStatus;
+  for (const listener of bootstrapListeners) {
+    listener();
+  }
+}
+
+export function markAuthReady(): void {
+  setBootstrapStatus("ready");
+}
+
+function subscribeBootstrapStatus(listener: () => void): () => void {
+  bootstrapListeners.add(listener);
+  return () => {
+    bootstrapListeners.delete(listener);
+  };
+}
+
+export function useAuthBootstrapStatus(): AuthBootstrapStatus {
+  return useSyncExternalStore(
+    subscribeBootstrapStatus,
+    () => bootstrapStatus,
+    () => "pending",
+  );
+}
+
+// ==========================================
+// Multi-Tab Logout Synchronization
+// ==========================================
+let externalLogoutHandler: (() => void) | null = null;
+
+export function registerExternalLogoutHandler(handler: () => void): () => void {
+  externalLogoutHandler = handler;
+  return () => {
+    if (externalLogoutHandler === handler) {
+      externalLogoutHandler = null;
+    }
+  };
+}
+
+const authChannel =
+  typeof BroadcastChannel !== "undefined"
+    ? new BroadcastChannel("auth")
+    : null;
+
+authChannel?.addEventListener("message", (event: MessageEvent<unknown>) => {
+  if (event.data === "LOGOUT") {
+    clearAccessToken();
+    clearLegacyLocalStorageTokens();
+    markAuthReady();
+    externalLogoutHandler?.();
+    if (window.location.pathname !== "/login") {
+      window.location.href = "/login";
+    }
+  }
+});
+
+// ==========================================
+// Singleton Silent Refresh & Bootstrap
+// ==========================================
+let refreshPromise: Promise<string> | null = null;
+let bootstrapPromise: Promise<boolean> | null = null;
+
+export async function silentRefresh(): Promise<string> {
+  if (!refreshPromise) {
+    refreshPromise = authClient
+      .post<TokenResponse>("/refresh")
+      .then(({ data }) => {
+        setAccessToken(data.access_token);
+        return data.access_token;
+      })
+      .finally(() => {
+        refreshPromise = null;
+      });
+  }
+  return refreshPromise;
+}
+
+export async function bootstrapAuthSession(): Promise<boolean> {
+  clearLegacyLocalStorageTokens();
+
+  if (getAccessToken() || bootstrapStatus === "ready") {
+    markAuthReady();
+    return Boolean(getAccessToken());
+  }
+
+  if (bootstrapPromise) {
+    return bootstrapPromise;
+  }
+
+  bootstrapPromise = (async () => {
+    try {
+      await silentRefresh();
+      markAuthReady();
+      return true;
+    } catch (error: unknown) {
+      const status = isAxiosError(error) ? error.response?.status : undefined;
+      if (status === 401 || status === 403) {
+        clearAccessToken();
+        markAuthReady();
+        return false;
+      }
+      setBootstrapStatus("error");
+      bootstrapPromise = null;
+      return false;
+    }
+  })();
+
+  return bootstrapPromise;
+}
+
+export async function retryAuthBootstrap(): Promise<boolean> {
+  bootstrapPromise = null;
+  setBootstrapStatus("pending");
+  return bootstrapAuthSession();
+}
+
+export async function logoutSession(): Promise<void> {
+  try {
+    await authClient.post<LogoutResponse>("/logout");
+  } catch {
+    // Clear local RAM session regardless of network failure
+  } finally {
+    clearAccessToken();
+    clearLegacyLocalStorageTokens();
+    markAuthReady();
+    authChannel?.postMessage("LOGOUT");
+  }
+}
+
+export async function logoutAllSessions(): Promise<LogoutResponse | null> {
+  const token = getAccessToken();
+  try {
+    const { data } = await authClient.post<LogoutResponse>(
+      "/logout-all",
+      undefined,
+      token
+        ? {
+            headers: {
+              Authorization: `Bearer ${token}`,
+            },
+          }
+        : undefined,
+    );
+    return data;
+  } finally {
+    clearAccessToken();
+    clearLegacyLocalStorageTokens();
+    markAuthReady();
+    authChannel?.postMessage("LOGOUT");
+  }
+}
+
+// ==========================================
+// 1. Request Interceptor: Attach In-Memory Bearer Token
 // ==========================================
 apiClient.interceptors.request.use(
   (config: CustomAxiosRequestConfig) => {
-    const token = localStorage.getItem("access_token")
+    const token = getAccessToken();
     if (token && config.headers) {
-      config.headers.Authorization = `Bearer ${token}`
+      config.headers.Authorization = `Bearer ${token}`;
     }
-    return config
+    return config;
   },
-  (error: AxiosError) => Promise.reject(error)
-)
+  (error: AxiosError) => Promise.reject(error),
+);
 
 // ==========================================
-// 2. Response Interceptor: Silent Token Refresh
+// 2. Response Interceptor: Singleton 401 Refresh & Retry
 // ==========================================
-let isRefreshing = false
-let failedQueue: Array<{
-  resolve: (token: string) => void
-  reject: (error: unknown) => void
-}> = []
-
-const processQueue = (error: unknown, token: string | null = null) => {
-  failedQueue.forEach((prom) => {
-    if (error) {
-      prom.reject(error)
-    } else if (token) {
-      prom.resolve(token)
-    }
-  })
-  failedQueue = []
-}
-
 apiClient.interceptors.response.use(
   (response) => response,
   async (error: AxiosError) => {
-    const originalRequest = error.config as CustomAxiosRequestConfig | undefined
+    const originalRequest = error.config as
+      | CustomAxiosRequestConfig
+      | undefined;
 
-    if (error.response?.status === 401 && originalRequest && !originalRequest._retry) {
-      // Never attempt refresh or page reload if login itself returned 401
-      if (originalRequest.url?.includes("/auth/login")) {
-        return Promise.reject(error)
-      }
-
-      // If refresh token request itself fails with 401, clear credentials & redirect
-      if (originalRequest.url?.includes("/auth/refresh")) {
-        localStorage.removeItem("access_token")
-        localStorage.removeItem("refresh_token")
-        if (window.location.pathname !== "/login") {
-          window.location.href = "/login"
-        }
-        return Promise.reject(error)
-      }
-
-      if (isRefreshing) {
-        return new Promise<string>((resolve, reject) => {
-          failedQueue.push({ resolve, reject })
-        })
-          .then((token) => {
-            if (originalRequest.headers) {
-              originalRequest.headers.Authorization = `Bearer ${token}`
-            }
-            return apiClient(originalRequest)
-          })
-          .catch((err) => Promise.reject(err))
-      }
-
-      originalRequest._retry = true
-      isRefreshing = true
-
-      const refreshToken = localStorage.getItem("refresh_token")
-
-      if (!refreshToken) {
-        localStorage.removeItem("access_token")
-        delete apiClient.defaults.headers.common["Authorization"]
-        processQueue(error, null)
-        isRefreshing = false
-        if (window.location.pathname !== "/login") {
-          window.location.href = "/login"
-        }
-        return Promise.reject(error)
-      }
-
+    if (
+      error.response?.status === 401 &&
+      originalRequest &&
+      !originalRequest._retry &&
+      !originalRequest.url?.includes("/auth/login") &&
+      !originalRequest.url?.includes("/auth/refresh") &&
+      !originalRequest.url?.includes("/auth/logout")
+    ) {
+      originalRequest._retry = true;
       try {
-        const response = await axios.post<{
-          access_token: string
-          refresh_token?: string
-        }>(
-          `${apiClient.defaults.baseURL}/auth/refresh`,
-          { refresh_token: refreshToken },
-          { headers: { "Content-Type": "application/json" } }
-        )
-
-        const { access_token, refresh_token: new_refresh_token } = response.data
-
-        localStorage.setItem("access_token", access_token)
-        if (new_refresh_token) {
-          localStorage.setItem("refresh_token", new_refresh_token)
-        }
-
-        apiClient.defaults.headers.common["Authorization"] = `Bearer ${access_token}`
-        processQueue(null, access_token)
-
-        isRefreshing = false
-
+        const newToken = await silentRefresh();
         if (originalRequest.headers) {
-          originalRequest.headers.Authorization = `Bearer ${access_token}`
+          originalRequest.headers.Authorization = `Bearer ${newToken}`;
         }
-        return apiClient(originalRequest)
+        return apiClient(originalRequest);
       } catch (refreshError) {
-        processQueue(refreshError, null)
-        isRefreshing = false
-
-        localStorage.removeItem("access_token")
-        localStorage.removeItem("refresh_token")
+        clearAccessToken();
+        clearLegacyLocalStorageTokens();
+        markAuthReady();
+        externalLogoutHandler?.();
         if (window.location.pathname !== "/login") {
-          window.location.href = "/login"
+          window.location.href = "/login";
         }
-
-        return Promise.reject(refreshError)
+        return Promise.reject(refreshError);
       }
     }
 
-    return Promise.reject(error)
-  }
-)
+    return Promise.reject(error);
+  },
+);

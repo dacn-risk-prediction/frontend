@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { apiClient } from "@/lib/api-client";
+import { useAccessToken } from "@/lib/token-store";
 import type { Semester } from "@/types";
 
 export const ACTIVE_SEMESTER_QUERY_KEY = () =>
@@ -27,7 +28,7 @@ export const getActiveSemester = async (): Promise<Semester | null> => {
 };
 
 export const useActiveSemester = () => {
-  const hasToken = Boolean(localStorage.getItem("access_token"));
+  const hasToken = Boolean(useAccessToken());
   return useQuery({
     queryKey: ACTIVE_SEMESTER_QUERY_KEY(),
     queryFn: getActiveSemester,

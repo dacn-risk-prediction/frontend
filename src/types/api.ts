@@ -3,17 +3,18 @@
 // ==========================================
 export interface TokenResponse {
   access_token: string
-  refresh_token: string
   token_type: string
+  expires_in: number
+}
+
+export interface LogoutResponse {
+  message: string
+  revoked_sessions?: number | null
 }
 
 export interface LoginPayload {
   email: string
   password: string
-}
-
-export interface RefreshTokenPayload {
-  refresh_token: string
 }
 
 // ==========================================

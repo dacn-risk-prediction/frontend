@@ -19,8 +19,13 @@ export interface LoginCredentialsDTO {
 
 export interface TokenResponseDTO {
   access_token: string
-  refresh_token: string
   token_type: string
+  expires_in: number
+}
+
+export interface LogoutResponseDTO {
+  message: string
+  revoked_sessions?: number | null
 }
 
 export const ROLE_DEFAULT_REDIRECT: Record<UserRole, string> = {

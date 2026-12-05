@@ -72,14 +72,16 @@ src/
 - Colocate query keys and API functions inside `src/features/<feature>/api/`.
 - On mutations (`POST`, `PUT`, `DELETE`), invalidate relevant query keys via `queryClient.invalidateQueries()` and trigger user feedback via toast notifications (`sonner` or `shadcn` toast).
 
-### 3. API Client & Dual-Token Authentication (`src/lib/api-client.ts`)
+### 3. API Client & Dual-Token Authentication (`src/lib/api-client.ts`, `src/lib/token-store.ts`)
 
-- Centralize all HTTP requests in a single `axios` instance configured with `VITE_API_BASE_URL` (pointing to FastAPI `/api/v1`).
-- **Request Interceptor:** Automatically attach `Authorization: Bearer <access_token>` to outgoing requests.
-- **Response Interceptor (Silent Token Refresh):**
-  - On `401 Unauthorized` (expired access token), automatically pause failed requests and call `POST /api/v1/auth/refresh` with the stored `refresh_token`.
-  - If refresh succeeds, update the token pair and retry the original request queue seamlessly.
-  - If refresh fails (`401`/`403` on the refresh endpoint), clear auth state and redirect to `/login`.
+- **In-Memory Access Token Only:** Store the short-lived JWT Access Token strictly in RAM via `src/lib/token-store.ts` (`useAccessToken` / `getAccessToken` / `setAccessToken`). Never store `access_token` or `refresh_token` in `localStorage` or `sessionStorage`.
+- **Two Separated Axios Clients:**
+  - `authClient`: `baseURL: "/api/v1/auth"`, `withCredentials: true`, and header `'X-Requested-With': 'XMLHttpRequest'` — routed through Vercel Rewrites (`vercel.json`) / Vite Dev Proxy (`vite.config.ts`) so the `HttpOnly; SameSite=Lax` Refresh Cookie stays First-Party.
+  - `apiClient`: `baseURL: import.meta.env.VITE_API_BASE_URL` (direct to Render FastAPI `/api/v1` without `withCredentials`) — automatically attaches `Authorization: Bearer <access_token>` from RAM via request interceptor.
+- **Singleton Silent Refresh, Bootstrap & Multi-Tab Sync:**
+  - `bootstrapAuthSession()` runs once on app mount (`AppProviders`) with an idempotent promise guard (preventing `StrictMode` double-rotation of single-use refresh tokens).
+  - On `401 Unauthorized` in `apiClient`, invoke the singleton `silentRefresh()` (via `authClient.post('/refresh')`), update RAM token, and retry the request. If refresh fails, clear RAM token/query cache and redirect to `/login` (unless already on `/login`).
+  - `BroadcastChannel('auth')` synchronizes `LOGOUT` across open browser tabs.
 
 ### 4. Role-Based Access Control (RBAC) & Routing
 
