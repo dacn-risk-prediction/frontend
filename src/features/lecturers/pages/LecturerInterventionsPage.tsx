@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAuthUser } from "@/features/auth";
+import { DEFAULT_ACTIVE_SEMESTER_CODE } from "@/hooks/use-active-semester";
 import {
   filterAndSortShapFactors,
   formatFeatureName,
@@ -136,7 +137,8 @@ export const LecturerInterventionsPage = () => {
     refetch: refetchClasses,
   } = useLecturerCurrentClasses(lecturerId);
   const { data: activeSemester } = useActiveSemester();
-  const activeSemesterCode = activeSemester?.semester_code || "HK261";
+  const activeSemesterCode =
+    activeSemester?.semester_code || DEFAULT_ACTIVE_SEMESTER_CODE;
 
   const classIds = useMemo(() => classes.map((c) => c.class_id), [classes]);
   const enrollmentsQueries = useAllClassesEnrollments(classIds);

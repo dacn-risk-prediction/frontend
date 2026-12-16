@@ -650,7 +650,7 @@ export const AdminUsersPage = () => {
                   <Label className="text-xs font-semibold">Mã định danh *</Label>
                   <Input
                     {...createForm.register("user_code")}
-                    placeholder="VD: AD00009, GV00100, 2610001"
+                    placeholder="VD: AD00009, GV00100, SV600027"
                     className="h-9 text-xs"
                   />
                   {createForm.formState.errors.user_code && (

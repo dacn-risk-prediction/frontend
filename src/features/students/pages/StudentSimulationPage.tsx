@@ -25,7 +25,11 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { useAuthUser } from "@/features/auth";
-import { formatSemesterLabel, useActiveSemester } from "@/hooks/use-active-semester";
+import {
+  DEFAULT_ACTIVE_SEMESTER_CODE,
+  formatSemesterLabel,
+  useActiveSemester,
+} from "@/hooks/use-active-semester";
 import { score10ToLetter } from "@/lib/grade-scale";
 import {
   extractFactorEvidence,
@@ -176,7 +180,8 @@ export const StudentSimulationPage = () => {
     totalPassedCredits,
   } = useStudentGraduationStatus(studentId);
   const { data: activeSemester } = useActiveSemester();
-  const activeSemesterCode = activeSemester?.semester_code || "HK261";
+  const activeSemesterCode =
+    activeSemester?.semester_code || DEFAULT_ACTIVE_SEMESTER_CODE;
   const activeSemesterLabel = formatSemesterLabel(activeSemesterCode);
 
   const [activeTool, setActiveTool] = useState<ActiveTool>(null);

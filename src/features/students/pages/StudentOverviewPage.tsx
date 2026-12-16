@@ -10,7 +10,11 @@ import {
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAuthUser } from "@/features/auth";
-import { formatSemesterLabel, useActiveSemester } from "@/hooks/use-active-semester";
+import {
+  DEFAULT_ACTIVE_SEMESTER_CODE,
+  formatSemesterLabel,
+  useActiveSemester,
+} from "@/hooks/use-active-semester";
 import { cn } from "@/lib/utils";
 import {
   AlertCircle,
@@ -49,7 +53,8 @@ export const StudentOverviewPage = () => {
 
   const studentId = user?.user_code || user?.id;
   const { data: activeSemester } = useActiveSemester();
-  const resolvedActiveSemester = activeSemester?.semester_code || "HK261";
+  const resolvedActiveSemester =
+    activeSemester?.semester_code || DEFAULT_ACTIVE_SEMESTER_CODE;
   const activeSemesterLabel = formatSemesterLabel(resolvedActiveSemester);
 
   const { data: studentDetail, isLoading: isLoadingDetail } =
@@ -187,7 +192,7 @@ export const StudentOverviewPage = () => {
     Math.round((passedCredits / DEGREE_TOTAL_CREDITS) * 100),
   );
   const remainingCredits = Math.max(0, DEGREE_TOTAL_CREDITS - passedCredits);
-  const graduateSemester = resolvedGraduateSemester ?? "HK172";
+  const graduateSemester = resolvedGraduateSemester;
 
   const currentTermEnrollment = useMemo(() => {
     if (currentCourses !== undefined) {
@@ -546,7 +551,9 @@ export const StudentOverviewPage = () => {
             {isGraduated ? (
               <span className="inline-flex items-center gap-1.5 text-emerald-300">
                 <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                Hoàn thành chương trình tại {graduateSemester}
+                {graduateSemester
+                  ? `Hoàn thành chương trình tại ${graduateSemester}`
+                  : "Đã hoàn thành chương trình"}
               </span>
             ) : (
               <>
@@ -1099,7 +1106,9 @@ export const StudentOverviewPage = () => {
             </div>
             <CardDescription className="text-xs text-slate-500">
               {isGraduationResolved && isGraduated
-                ? `Hoàn thành tại ${graduateSemester}`
+                ? graduateSemester
+                  ? `Hoàn thành tại ${graduateSemester}`
+                  : "Đã hoàn thành CTĐT"
                 : activeSemesterLabel}
             </CardDescription>
           </CardHeader>
@@ -1125,8 +1134,9 @@ export const StudentOverviewPage = () => {
                   Đã hoàn thành chương trình
                 </p>
                 <p className="mt-1 max-w-xs text-xs text-slate-500">
-                  Sinh viên đã tốt nghiệp ({graduateSemester}) nên không có môn
-                  đăng ký trong học kỳ hiện tại.
+                  Sinh viên đã tốt nghiệp
+                  {graduateSemester ? ` (${graduateSemester})` : ""} nên không có
+                  môn đăng ký trong học kỳ hiện tại.
                 </p>
               </div>
             ) : activeCurrentCourses.length === 0 ? (

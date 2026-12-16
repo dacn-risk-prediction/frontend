@@ -45,6 +45,7 @@ import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 import { useAuthUser } from "@/features/auth";
 import {
+  DEFAULT_ACTIVE_SEMESTER_CODE,
   useActiveSemester,
   formatSemesterLabel,
 } from "@/hooks/use-active-semester";
@@ -180,7 +181,8 @@ export const StudentAdvisingPage = () => {
   const { data: user } = useAuthUser();
   const studentId = user?.user_code || user?.id || "";
   const { data: activeSemester } = useActiveSemester();
-  const activeSemesterCode = activeSemester?.semester_code || "HK261";
+  const activeSemesterCode =
+    activeSemester?.semester_code || DEFAULT_ACTIVE_SEMESTER_CODE;
   const activeSemesterLabel = formatSemesterLabel(activeSemesterCode);
 
   const {

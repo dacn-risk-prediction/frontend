@@ -387,7 +387,7 @@ export const AdminSemestersPage = () => {
                   <Input
                     {...form.register("semester_code")}
                     disabled={modalMode === "edit"}
-                    placeholder="VD: HK262"
+                    placeholder="VD: S62"
                     className="h-9 text-xs"
                   />
                   {form.formState.errors.semester_code && (

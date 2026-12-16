@@ -11,7 +11,12 @@ import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAuthUser } from "@/features/auth";
-import { useActiveSemester } from "@/hooks/use-active-semester";
+import {
+  DEFAULT_ACTIVE_SEMESTER_CODE,
+  formatSemesterName,
+  parseSemesterRank,
+  useActiveSemester,
+} from "@/hooks/use-active-semester";
 import { cn } from "@/lib/utils";
 import {
   AlertCircle,
@@ -41,36 +46,6 @@ import { useStudentGraduationStatus } from "../hooks/use-student-graduation-stat
 import { CurriculumProgressTab } from "../components/CurriculumProgressTab";
 
 const DEGREE_TOTAL_CREDITS = 128;
-
-const parseSemesterRank = (code: string): number => {
-  const match = code.match(/HK(\d{2})(\d)/i);
-  if (match) {
-    const year = parseInt(match[1], 10);
-    const term = parseInt(match[2], 10);
-    return year * 10 + term;
-  }
-  const numMatch = code.match(/\d+/);
-  return numMatch ? parseInt(numMatch[0], 10) : 0;
-};
-
-const formatSemesterName = (code: string): string => {
-  const match = code.match(/HK(\d{2})(\d)/i);
-  if (match) {
-    const yearPrefix = parseInt(match[1], 10);
-    const termNum = match[2];
-    const fullYearStart =
-      yearPrefix >= 50 ? 1900 + yearPrefix : 2000 + yearPrefix;
-    const fullYearEnd = fullYearStart + 1;
-    const termLabel =
-      termNum === "1"
-        ? "Học kỳ 1"
-        : termNum === "2"
-          ? "Học kỳ 2"
-          : "Học kỳ hè";
-    return `${termLabel} (${fullYearStart}–${fullYearEnd})`;
-  }
-  return `Học kỳ ${code}`;
-};
 
 interface SemesterCourseItem {
   id: string;
@@ -121,7 +96,8 @@ export const StudentAcademicRecordPage = () => {
   const { data: user } = useAuthUser();
   const studentId = user?.user_code || user?.id;
   const { data: activeSemester } = useActiveSemester();
-  const resolvedActiveSemester = activeSemester?.semester_code || "HK261";
+  const resolvedActiveSemester =
+    activeSemester?.semester_code || DEFAULT_ACTIVE_SEMESTER_CODE;
 
   const { data: studentDetail, isLoading: isLoadingDetail } =
     useStudentDetail(studentId);
@@ -195,7 +171,7 @@ export const StudentAcademicRecordPage = () => {
     }));
   };
 
-  const graduateSemester = resolvedGraduateSemester ?? "HK172";
+  const graduateSemester = resolvedGraduateSemester;
 
   const passedCredits =
     (summary?.total_passed_credits ?? 0) + uncountedExemptedCredits;
@@ -726,7 +702,9 @@ export const StudentAcademicRecordPage = () => {
               />
               <p className="text-xs text-slate-300 tabular-nums">
                 {isGraduated
-                  ? `Tốt nghiệp tại ${graduateSemester} (${passedCredits} TC)`
+                  ? graduateSemester
+                    ? `Tốt nghiệp tại ${graduateSemester} (${passedCredits} TC)`
+                    : `Đã tốt nghiệp (${passedCredits} TC)`
                   : `${creditsPercentage}% hoàn thành · Còn ${remainingCredits} TC`}
               </p>
             </>

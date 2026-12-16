@@ -49,7 +49,7 @@ export const semesterFormSchema = z.object({
   semester_code: z
     .string()
     .trim()
-    .min(3, "Mã học kỳ tối thiểu 3 ký tự (vd: HK262)")
+    .min(3, "Mã học kỳ tối thiểu 3 ký tự (vd: S62)")
     .max(20, "Mã học kỳ tối đa 20 ký tự"),
   academic_year: z
     .string()
@@ -83,7 +83,7 @@ export const classFormSchema = z.object({
   class_id: z
     .string()
     .trim()
-    .min(3, "Mã lớp tối thiểu 3 ký tự (vd: HK261_CO3041_L01)")
+    .min(3, "Mã lớp tối thiểu 3 ký tự (vd: S61_CO3041_L01)")
     .max(50),
   class_group: z.string().trim().min(1, "Nhóm lớp bắt buộc (vd: L01)").max(20),
   course_code: z.string().trim().min(1, "Chọn mã môn học").max(20),

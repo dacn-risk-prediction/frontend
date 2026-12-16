@@ -878,7 +878,7 @@ export const AdminAcademicsPage = () => {
                   <Input
                     {...classForm.register("class_id")}
                     disabled={classModal === "edit"}
-                    placeholder="HK261_CO3041_L01"
+                    placeholder="S61_CO3041_L01"
                     className="h-9 text-xs"
                   />
                   {classForm.formState.errors.class_id && (

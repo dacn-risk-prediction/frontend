@@ -10,6 +10,10 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAuthUser } from "@/features/auth";
 import {
+  DEFAULT_ACTIVE_SEMESTER_CODE,
+  formatSemesterLabel,
+} from "@/hooks/use-active-semester";
+import {
   filterAndSortShapFactors,
   formatFeatureName,
 } from "@/lib/shap-features";
@@ -115,11 +119,9 @@ export const LecturerDashboardPage = () => {
     ? user.name.split(" ").slice(-1)[0]
     : "Giảng viên";
 
-  const semesterDisplay = activeSemester?.semester_code
-    ? activeSemester.semester_code.startsWith("HK")
-      ? `Học kỳ ${activeSemester.semester_code.slice(2)}`
-      : activeSemester.semester_code
-    : "Học kỳ 261";
+  const semesterDisplay = formatSemesterLabel(
+    activeSemester?.semester_code || DEFAULT_ACTIVE_SEMESTER_CODE,
+  );
 
   // Aggregated AI vs Heuristic KPI Metrics
   const kpis = useMemo(() => {
