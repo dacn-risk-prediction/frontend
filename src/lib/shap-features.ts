@@ -70,6 +70,41 @@ export function formatFeatureName(rawFeature: string): {
       tip: "Tỷ lệ tín chỉ đậu so với tổng tín chỉ đăng ký",
     };
   }
+  if (f === "outstanding_failed_courses") {
+    return {
+      label: "Tồn đọng môn nợ chưa trả",
+      tip: "Số học phần chưa đạt từ các kỳ trước vẫn chưa trả nợ thành công",
+    };
+  }
+  if (
+    f === "prior_block_avg_score10" ||
+    f === "prior_block_fail_count" ||
+    f === "prior_block_course_count" ||
+    f === "prior_block_vs_overall_gap"
+  ) {
+    return {
+      label: "Nền tảng khối kiến thức",
+      tip: "Kết quả các môn đã học thuộc cùng khối kiến thức với học phần này",
+    };
+  }
+  if (f === "gpa_trend") {
+    return {
+      label: "Xu hướng biến động GPA",
+      tip: "Đà tăng hoặc giảm của GPA kỳ liền trước so với CPA nền tích lũy",
+    };
+  }
+  if (f === "prev_sem_gpa_4") {
+    return {
+      label: "GPA học kỳ liền trước",
+      tip: "Phong độ học tập ở học kỳ gần nhất trước kỳ hiện tại",
+    };
+  }
+  if (f === "semester_delay" || f === "semester_ahead") {
+    return {
+      label: "Tiến độ so với khung CTĐT",
+      tip: "Mức độ học sớm hoặc học trễ học phần so với học kỳ khuyến nghị",
+    };
+  }
   if (
     f.includes("failed_credits") ||
     f.includes("tin_chi_rot") ||
@@ -89,6 +124,18 @@ export function formatFeatureName(rawFeature: string): {
     return {
       label: "Độ khó học thuật của môn học",
       tip: "Khối lượng kiến thức và tỷ lệ chưa đạt lịch sử của môn",
+    };
+  }
+  if (f === "prereq_ever_failed_count") {
+    return {
+      label: "Lịch sử rớt môn tiên quyết",
+      tip: "Số môn tiên quyết từng chưa đạt trước khi học môn này",
+    };
+  }
+  if (f === "prereq_weak_count") {
+    return {
+      label: "Số môn tiên quyết nền tảng yếu",
+      tip: "Số môn tiên quyết đạt kết quả thấp ở các học kỳ trước",
     };
   }
   if (
@@ -118,6 +165,30 @@ export function formatFeatureName(rawFeature: string): {
     return {
       label: "Trạng thái học lại môn học",
       tip: "Học phần đang được sinh viên đăng ký học lại",
+    };
+  }
+  if (f === "term_registered_credits" || f === "term_credit_overload") {
+    return {
+      label: "Quá tải học kỳ",
+      tip: "Tổng số tín chỉ đăng ký trong học kỳ hiện tại so với ngưỡng khuyến nghị",
+    };
+  }
+  if (f === "term_registered_courses") {
+    return {
+      label: "Số môn đăng ký trong kỳ",
+      tip: "Tổng số học phần đang theo học song song trong cùng học kỳ",
+    };
+  }
+  if (f === "term_heavy_course_count") {
+    return {
+      label: "Mật độ môn nặng trong kỳ",
+      tip: "Số lượng học phần chuyên ngành hoặc nhiều tín chỉ học đồng thời",
+    };
+  }
+  if (f === "term_retake_credits") {
+    return {
+      label: "Khối lượng tín chỉ học lại trong kỳ",
+      tip: "Số tín chỉ đang đăng ký học lại song song trong học kỳ hiện tại",
     };
   }
   if (
@@ -261,7 +332,12 @@ export function extractFactorEvidence(
   rawFeature: string,
   description?: string,
   currentMarks?: Record<string, number | null | undefined> | null,
+  backendEvidence?: string | null,
 ): string | null {
+  if (backendEvidence && backendEvidence.trim()) {
+    return backendEvidence.trim();
+  }
+
   const f = rawFeature.toLowerCase().trim();
 
   if (currentMarks && !isTechnicalShapFeature(rawFeature)) {
@@ -317,6 +393,13 @@ export function extractFactorEvidence(
       }
     }
 
+    const workloadMatch = description.match(
+      /(\d+(?:[.,]\d+)?)\s*(?:TC|tín chỉ)\s*\/\s*(\d+)\s*môn/i,
+    );
+    if (workloadMatch) {
+      return `${workloadMatch[1]} TC / ${workloadMatch[2]} môn`;
+    }
+
     // Avoid false match on "hệ 4 môn ..."
     const coursesMatch = description.match(/(?<!hệ\s)(\d+)\s*môn/i);
     if (coursesMatch) {
@@ -342,12 +425,40 @@ export function extractFactorEvidence(
 export function getImpactStrengthLabel(
   absValue: number,
   maxAbsValue: number,
+  severity?: string | null,
 ): string {
+  const normalizedSeverity = severity?.toUpperCase().trim();
+  if (normalizedSeverity === "HIGH") return "Ảnh hưởng mạnh";
+  if (normalizedSeverity === "MEDIUM") return "Ảnh hưởng vừa";
+  if (normalizedSeverity === "LOW") return "Ảnh hưởng nhẹ";
+
   const ratio = maxAbsValue > 0 ? absValue / maxAbsValue : 0;
   if (ratio >= 0.7 || absValue >= 0.8) return "Ảnh hưởng rất mạnh";
   if (ratio >= 0.4 || absValue >= 0.4) return "Ảnh hưởng mạnh";
   if (ratio >= 0.15 || absValue >= 0.15) return "Ảnh hưởng vừa";
   return "Ảnh hưởng nhẹ";
+}
+
+/**
+ * Resolve relative contribution percentage (1..100) within the same impact group,
+ * preferring backend-computed `contribution_pct` when available.
+ */
+export function resolveFactorContributionPct(
+  factor: ShapFactorResponse,
+  groupTotalAbsShap: number,
+): number {
+  if (
+    typeof factor.contribution_pct === "number" &&
+    Number.isFinite(factor.contribution_pct) &&
+    factor.contribution_pct > 0
+  ) {
+    return Math.max(1, Math.min(100, Math.round(factor.contribution_pct)));
+  }
+  const safeTotal = groupTotalAbsShap > 0 ? groupTotalAbsShap : 1;
+  return Math.max(
+    1,
+    Math.min(100, Math.round((Math.abs(factor.shap_value) / safeTotal) * 100)),
+  );
 }
 
 /**
@@ -387,7 +498,11 @@ export function sanitizeShapDescription(
 export function resolveFactorTitle(
   rawFeature: string,
   description?: string,
+  backendLabel?: string | null,
 ): string {
+  if (backendLabel && backendLabel.trim()) {
+    return backendLabel.trim();
+  }
   if (description) {
     const d = description.toLowerCase();
     if (d.includes("cấu trúc học phần") || d.includes("cấu trúc môn học")) {

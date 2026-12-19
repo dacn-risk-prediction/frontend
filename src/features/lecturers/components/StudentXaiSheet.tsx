@@ -341,13 +341,24 @@ export const StudentXaiSheet = ({
                         (factor: ShapFactorResponse, idx: number) => {
                           const isPositive = factor.impact === "DECREASE_RISK";
                           const absValue = Math.abs(factor.shap_value);
-                          const barPercent = Math.max(
-                            8,
-                            Math.min(
-                              100,
-                              Math.round((absValue / maxAbsValue) * 100),
-                            ),
-                          );
+                          const barPercent =
+                            typeof factor.contribution_pct === "number" &&
+                            Number.isFinite(factor.contribution_pct) &&
+                            factor.contribution_pct > 0
+                              ? Math.max(
+                                  8,
+                                  Math.min(
+                                    100,
+                                    Math.round(factor.contribution_pct),
+                                  ),
+                                )
+                              : Math.max(
+                                  8,
+                                  Math.min(
+                                    100,
+                                    Math.round((absValue / maxAbsValue) * 100),
+                                  ),
+                                );
                           const cleanDescription = sanitizeShapDescription(
                             factor.description,
                             factor.feature,
@@ -355,15 +366,18 @@ export const StudentXaiSheet = ({
                           const displayTitle = resolveFactorTitle(
                             factor.feature,
                             cleanDescription,
+                            factor.label,
                           );
                           const evidence = extractFactorEvidence(
                             factor.feature,
                             cleanDescription,
                             studentMarks,
+                            factor.evidence,
                           );
                           const strengthLabel = getImpactStrengthLabel(
                             absValue,
                             maxAbsValue,
+                            factor.severity,
                           );
 
                           return (

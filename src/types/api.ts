@@ -397,12 +397,27 @@ export interface EnrollmentUpdatePayload {
 // ==========================================
 export type RiskLevel = 'LOW' | 'MEDIUM' | 'HIGH'
 export type ShapImpact = 'INCREASE_RISK' | 'DECREASE_RISK'
+export type ShapCategory =
+  | 'IN_TERM_MARKS'
+  | 'PREREQUISITE'
+  | 'KNOWLEDGE_BLOCK'
+  | 'WORKLOAD'
+  | 'PERFORMANCE_TREND'
+  | 'BACKLOG_DEBT'
+  | 'HISTORY'
+  | 'COURSE_STRUCTURE'
+export type ShapSeverity = 'HIGH' | 'MEDIUM' | 'LOW'
 
 export interface ShapFactorResponse {
   feature: string
   shap_value: number
   impact: ShapImpact
   description: string
+  category?: ShapCategory | string
+  label?: string
+  evidence?: string
+  contribution_pct?: number
+  severity?: ShapSeverity | string
 }
 
 export interface CoursePredictionResponse {
@@ -420,6 +435,7 @@ export interface CoursePredictionResponse {
   risk_level: RiskLevel
   predicted_score10: number
   predicted_gpa4: number
+  predicted_letter_grade?: string | null
   current_marks: {
     quiz?: number | null
     lab?: number | null

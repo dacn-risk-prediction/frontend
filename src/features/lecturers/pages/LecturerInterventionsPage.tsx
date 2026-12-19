@@ -207,7 +207,7 @@ export const LecturerInterventionsPage = () => {
           prioritizeRisk: riskLevel !== "SAFE",
         })[0];
         const riskReason = topFactor
-          ? `${formatFeatureName(topFactor.feature).label}: ${sanitizeShapDescription(topFactor.description, topFactor.feature)}`
+          ? `${topFactor.label?.trim() || formatFeatureName(topFactor.feature).label}: ${sanitizeShapDescription(topFactor.description, topFactor.feature)}`
           : riskLevel === "CRITICAL"
             ? "Mô hình AI cảnh báo xác suất rớt môn cao, cần can thiệp sớm."
             : riskLevel === "WARNING"

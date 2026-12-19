@@ -34,6 +34,7 @@ import { score10ToLetter } from "@/lib/grade-scale";
 import {
   extractFactorEvidence,
   filterAndSortShapFactors,
+  resolveFactorContributionPct,
   resolveFactorTitle,
   sanitizeShapDescription,
 } from "@/lib/shap-features";
@@ -823,7 +824,9 @@ export const StudentSimulationPage = () => {
                           variant="outline"
                           className="border-blue-200 bg-blue-50 text-xs font-semibold text-blue-700 tabular-nums"
                         >
-                          Hạng {score10ToLetter(activePrediction.predicted_score10)}
+                          Hạng{" "}
+                          {activePrediction.predicted_letter_grade ||
+                            score10ToLetter(activePrediction.predicted_score10)}
                         </Badge>
                       )}
                     </div>
@@ -1109,7 +1112,7 @@ export const StudentSimulationPage = () => {
                       </TooltipTrigger>
                       <TooltipContent>
                         Tính toán gợi ý thay đổi tối thiểu (Counterfactual
-                        Recourse) kết hợp 13 kịch bản sư phạm từ mô hình XGBoost.
+                        Recourse) kết hợp 19 kịch bản sư phạm từ mô hình XGBoost.
                       </TooltipContent>
                     </Tooltip>
                   </div>
@@ -1216,17 +1219,22 @@ export const StudentSimulationPage = () => {
                         const factors = filterAndSortShapFactors(
                           activePrediction.top_shap_factors,
                         );
-                        const totalAbsShap =
-                          factors.reduce(
-                            (sum, f) => sum + Math.abs(f.shap_value),
-                            0,
-                          ) || 1;
                         const safeFactors = factors.filter(
                           (f) => f.impact === "DECREASE_RISK",
                         );
                         const riskFactors = factors.filter(
                           (f) => f.impact !== "DECREASE_RISK",
                         );
+                        const safeTotalAbsShap =
+                          safeFactors.reduce(
+                            (sum, f) => sum + Math.abs(f.shap_value),
+                            0,
+                          ) || 1;
+                        const riskTotalAbsShap =
+                          riskFactors.reduce(
+                            (sum, f) => sum + Math.abs(f.shap_value),
+                            0,
+                          ) || 1;
 
                         const renderFactorRow = (
                           factor: ShapFactorResponse,
@@ -1234,9 +1242,9 @@ export const StudentSimulationPage = () => {
                           isPositive: boolean,
                         ) => {
                           const absValue = Math.abs(factor.shap_value);
-                          const relPct = Math.max(
-                            1,
-                            Math.round((absValue / totalAbsShap) * 100),
+                          const relPct = resolveFactorContributionPct(
+                            factor,
+                            isPositive ? safeTotalAbsShap : riskTotalAbsShap,
                           );
                           const cleanDesc = sanitizeShapDescription(
                             factor.description,
@@ -1245,11 +1253,13 @@ export const StudentSimulationPage = () => {
                           const displayTitle = resolveFactorTitle(
                             factor.feature,
                             cleanDesc,
+                            factor.label,
                           );
                           const scorePill = extractFactorEvidence(
                             factor.feature,
                             cleanDesc,
                             activePrediction.current_marks,
+                            factor.evidence,
                           );
 
                           return (
@@ -1259,13 +1269,13 @@ export const StudentSimulationPage = () => {
                                   <div className="group cursor-default space-y-1.5 rounded-lg px-2 py-1.5 transition-colors hover:bg-slate-50" />
                                 }
                               >
-                                <div className="flex items-center justify-between gap-2">
-                                  <div className="flex min-w-0 items-center gap-1.5">
-                                    <span className="truncate text-xs font-semibold text-slate-800">
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                                    <span className="text-xs font-semibold text-slate-800">
                                       {displayTitle}
                                     </span>
                                     {scorePill && (
-                                      <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs font-semibold text-slate-700 tabular-nums">
+                                      <span className="max-w-full truncate rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs font-semibold text-slate-700 tabular-nums">
                                         {scorePill}
                                       </span>
                                     )}

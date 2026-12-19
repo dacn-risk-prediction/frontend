@@ -262,7 +262,7 @@ export const LecturerDashboardPage = () => {
               failProbability: s.fail_probability,
               riskLevel: s.risk_level,
               reason: topShap
-                ? formatFeatureName(topShap.feature).label
+                ? topShap.label?.trim() || formatFeatureName(topShap.feature).label
                 : `Dự báo điểm TK: ${s.predicted_score10.toFixed(1)}/10`,
               isAi: true,
             });
